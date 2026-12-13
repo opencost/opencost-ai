@@ -13,9 +13,9 @@ name: ci
 
 on:
   push:
-    branches: [develop]
+    branches: [main, develop]
   pull_request:
-    branches: [develop]
+    branches: [main, develop]
 
 permissions:
   contents: read
