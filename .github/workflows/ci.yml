@@ -103,22 +103,19 @@ jobs:
           check-latest: false
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.2.0
-      - name: Run govulncheck
-        # Emit machine-readable findings to a file so any future
+      - name: Write govulncheck JSON report
+        # Machine-readable findings, uploaded below, so any future
         # toolchain bump has the exact GO-YYYY-NNNN IDs and their fix
-        # versions to cite. Also prints the human summary so the run
-        # log still documents failures inline. We preserve the JSON-run
-        # exit code (3 on findings) so the check still fails the PR
-        # when vulnerabilities are present.
-        run: |
-          set +e
-          govulncheck -format=json ./... > govulncheck.json
-          exit_code=$?
-          echo "::group::govulncheck text summary"
-          govulncheck ./... || true
-          echo "::endgroup::"
-          exit $exit_code
+        # versions to cite. JSON mode exits 0 whatever it finds, so
+        # this step is not the gate.
+        run: govulncheck -format=json ./... > govulncheck.json
+      - name: Run govulncheck
+        # The gate. Text mode exits 3 when it finds a vulnerability
+        # that the code can reach, which fails the job, and prints the
+        # findings to the run log.
+        run: govulncheck ./...
       - name: Upload govulncheck report
+        # Runs even when the gate above fails.
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
