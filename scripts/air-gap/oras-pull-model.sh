@@ -6,8 +6,8 @@
 #
 # Example:
 #   oras-pull-model.sh \
-#     registry.internal.example/ollama-model/granite4.2-8b:latest \
-#     granite4.2:8b
+#     registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
+#     muse-glimmer-1.5:30b
 #
 # Intended to run:
 #   - Inside the in-cluster model-bootstrap Job (see
@@ -81,6 +81,10 @@ fi
 
 if [[ -z "${modelfile}" ]]; then
   # Synthesise a minimal Modelfile. `ollama create` requires one.
+  # A bare FROM carries no RENDERER/PARSER: model families that need
+  # them (muse-glimmer-1.5) will load but return tool calls as raw
+  # text. Artefacts from oras-push-model.sh always carry a Modelfile.
+  echo "warning: ${ref} has no *.Modelfile; synthesising FROM-only (no RENDERER/PARSER)" >&2
   modelfile="${workdir}/synth.Modelfile"
   cat > "${modelfile}" <<MODELFILE
 # Synthesised by oras-pull-model.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -97,5 +101,5 @@ fi
 
 echo "registered ${tag} from ${ref}"
 # awk equality on the first column — tags contain regex metachars
-# (e.g. granite4.2:...) so a grep -E pattern would be a hazard.
+# (e.g. muse-glimmer-1.5:...) so a grep -E pattern would be a hazard.
 ollama list | awk -v tag="${tag}" 'NR>1 && $1 == tag' || true

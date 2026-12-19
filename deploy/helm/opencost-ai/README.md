@@ -142,6 +142,39 @@ Image mirroring checklist:
    pre-populated volume) so no `ollama pull` is attempted at runtime —
    the Ollama NetworkPolicy blocks egress beyond kube-dns on purpose.
 
+## Model and hardware
+
+The default model is Meta **Muse Glimmer 1.5** (`muse-glimmer-1.5:30b`,
+30B dense, ~16 GB at Q4). It is the only documented model; there is no
+smaller Glimmer size.
+
+- **GPU:** plan for roughly 20 GB+ of VRAM (weights plus KV cache) —
+  a 24 GB card is the practical floor. This is an estimate pending a
+  measured run. Add the GPU resource request (e.g. `nvidia.com/gpu: 1`)
+  and node placement for your cluster under `ollama.resources`,
+  `ollama.nodeSelector` and `ollama.tolerations`; the chart does not
+  assume a GPU vendor.
+- **Ollama version:** Glimmer 1.5 needs `ollama/ollama` ≥ 0.40.25.
+  Only the `0.40.25-rc0` release candidate exists today, so the chart
+  pins it. Do not run an older image: 0.40.24 and earlier lack the
+  `glimmer-1.5` renderer.
+- **Licence:** reported as Apache 2.0 plus Meta's Usage Policy — not
+  the plain Apache 2.0 the previous Granite default carried. Recorded
+  as an open question in `docs/architecture.md` §10; review the
+  licence text that ships with the weights before deploying.
+
+To run a different Ollama model, pull or `ollama create` it on the PVC
+and override the default:
+
+```sh
+helm upgrade --install opencost-ai ./deploy/helm/opencost-ai \
+  --namespace opencost-ai \
+  --reuse-values \
+  --set gateway.config.defaultModel=<ollama-tag>
+```
+
+Models other than Glimmer 1.5 are not tested by this project.
+
 ## Values reference
 
 See `values.yaml` for the full schema. Every knob carries an inline
@@ -150,7 +183,7 @@ comment describing its effect.
 | Key                                          | Default                               | Purpose                                                                |
 | -------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
 | `gateway.image.repository`                   | `ghcr.io/opencost/opencost-ai-gateway`| Override for air-gap / private mirrors                                 |
-| `gateway.config.defaultModel`                | `granite4.2:8b`                        | Default Ollama model; `granite4.2:30b` is the documented upgrade       |
+| `gateway.config.defaultModel`                | `muse-glimmer-1.5:30b`                | Default Ollama model; see [Model and hardware](#model-and-hardware)    |
 | `gateway.config.auditLogQuery`               | `false`                               | **Do not flip without review** — opt-in to query capture in audit log  |
 | `gateway.auth.existingSecret`                | `""`                                  | Name of a pre-created Secret holding the bearer token                  |
 | `gateway.auth.create`                        | `false`                               | Render a chart-managed Secret; requires `gateway.auth.token`           |
@@ -158,7 +191,9 @@ comment describing its effect.
 | `gateway.config.metricsClusterAccessible`    | `false`                               | Required if `serviceMonitor.enabled` is true; otherwise `/metrics` stays loopback-only regardless of NetworkPolicy |
 | `networkPolicy.metricsIngress.allowedFrom`   | `[{podSelector: {}}]` (same-namespace)| Who may scrape the unauthenticated `/metrics` listener                 |
 | `bridge.opencostMcp.host` / `port`           | `opencost.opencost.svc…` / `8081`     | In-cluster address of the OpenCost MCP server                          |
-| `ollama.persistence.size`                    | `20Gi`                                | PVC size; scale with the model count and size                          |
+| `ollama.image.tag`                           | `0.40.25-rc0`                         | **Release candidate** — first Ollama with Glimmer 1.5 support          |
+| `ollama.resources.limits.memory`             | `24Gi`                                | Host memory to stage the 30B weights; estimate, not yet measured       |
+| `ollama.persistence.size`                    | `40Gi`                                | PVC size; scale with the model count and size                          |
 | `ollama.persistence.storageClassName`        | `""`                                  | Cluster default SC when empty; set explicitly on air-gap clusters      |
 | `networkPolicy.enabled`                      | `true`                                | Global toggle; turn off only for debugging                             |
 | `networkPolicy.gatewayIngress.allowedFrom`   | `[]`                                  | Tighten gateway ingress beyond the same-namespace default              |

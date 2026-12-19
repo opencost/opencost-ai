@@ -57,11 +57,12 @@ gateway:
 
   # Environment configuration maps 1:1 to docs/architecture.md §7.7.
   config:
-    # OPENCOST_AI_DEFAULT_MODEL. The README lists the VRAM floor for
-    # each supported value (granite4.2:8b is the documented default;
-    # granite4.2:30b is the supported upgrade for operators with
-    # headroom). All Granite tags are Apache 2.0.
-    defaultModel: "granite4.2:8b"
+    # OPENCOST_AI_DEFAULT_MODEL. Meta Muse Glimmer 1.5 (30B dense) is
+    # the only documented model; it needs ollama >= 0.40.25 (see
+    # ollama.image.tag) and a GPU with roughly 20 GB+ of VRAM — the
+    # README has the floor. Weights licence: see docs/architecture.md
+    # §10 (open question; blocks release).
+    defaultModel: "muse-glimmer-1.5:30b"
     # OPENCOST_AI_REQUEST_TIMEOUT — per-request deadline.
     requestTimeout: "120s"
     # OPENCOST_AI_MAX_REQUEST_BYTES — envelope ceiling.
@@ -265,7 +266,11 @@ ollama:
 
   image:
     repository: ollama/ollama
-    tag: "0.30.8"
+    # Release candidate: 0.40.25-rc0 is the first Ollama build with the
+    # glimmer-1.5 renderer (0.40.24 stable serves Glimmer 1.0 only).
+    # Move to 0.40.25 once it ships stable; do not cut an opencost-ai
+    # release while this pins an RC (docs/architecture.md §10).
+    tag: "0.40.25-rc0"
     pullPolicy: IfNotPresent
     digest: ""
 
@@ -274,15 +279,16 @@ ollama:
     port: 11434
     annotations: {}
 
-  # PVC for the model cache. Models can be multiple GB; sizing here is
-  # for a single 8B-Q4 model plus overhead. Override for larger models
-  # or multi-model deployments.
+  # PVC for the model cache. Sized for muse-glimmer-1.5:30b (~16 GB
+  # Q4 weights, plus any vision-projector / draft layers the library
+  # tag carries) with headroom for one re-pull. Override for
+  # multi-model deployments.
   persistence:
     enabled: true
     # storageClassName "" uses the cluster default; air-gap clusters
     # typically have a specific SC name — set it explicitly.
     storageClassName: ""
-    size: 20Gi
+    size: 40Gi
     accessModes:
       - ReadWriteOnce
     # When false, the chart falls back to an emptyDir scratch volume.
@@ -312,13 +318,19 @@ ollama:
       drop:
         - ALL
 
+  # Sized for muse-glimmer-1.5:30b served from a GPU. Host memory still
+  # has to stage the ~16 GB of weights at load time; 24Gi is an
+  # estimate, not yet measured on a real pod. CPU-only inference of a
+  # 30B dense model is not a supported configuration. Add the GPU
+  # request (e.g. nvidia.com/gpu: 1) and a matching nodeSelector /
+  # tolerations for your cluster.
   resources:
     requests:
       cpu: 500m
-      memory: 2Gi
+      memory: 4Gi
     limits:
       cpu: "4"
-      memory: 8Gi
+      memory: 24Gi
 
   nodeSelector: {}
   tolerations: []

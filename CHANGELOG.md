@@ -11,6 +11,27 @@ gateway release that ships them, referencing the prompt version tag.
 
 ### Changed
 
+- **Default model switched from `granite4.2:8b` to Meta Muse Glimmer
+  1.5 (`muse-glimmer-1.5:30b`, 30B dense).** Glimmer is now the only
+  documented model; `granite4.2:3b` remains only as a CI smoke model.
+  Operators need a GPU with roughly 20 GB+ of VRAM (estimate). See
+  `docs/architecture.md` §6.3 and §10 decision 7. **Release blockers
+  recorded there:** the weights licence (reported as Apache 2.0 plus
+  Meta's Usage Policy) is unreviewed, and the chart pins an Ollama
+  release candidate.
+- Chart: `ollama.image.tag` 0.30.8 → **0.40.25-rc0** (first Ollama
+  build with the `glimmer-1.5` renderer); `ollama.persistence.size`
+  20Gi → 40Gi; Ollama memory request/limit 2Gi/8Gi → 4Gi/24Gi.
+- `scripts/air-gap/export-gguf.sh` now derives the staged Modelfile
+  from `ollama show --modelfile` instead of the manifest's (usually
+  absent) Modelfile layer, so `RENDERER`/`PARSER`, `PARAMETER` and
+  `LICENSE` directives survive the air-gap round trip. Without this,
+  Glimmer loads in the cluster but returns tool calls as raw text.
+  The script now also fails legibly on Ollama manifest lists, and
+  removes the staged GGUF if the Modelfile cannot be derived.
+  `oras-pull-model.sh` warns when it has to synthesise a FROM-only
+  Modelfile.
+
 - Default model bumped from `granite4.1:8b` to `granite4.2:8b`
   (IBM Granite 4.2, released 2026-08-25). Same size lineup
   (3B/8B/30B) and Apache 2.0 licence as 4.1; all model references in

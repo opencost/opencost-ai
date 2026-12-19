@@ -137,9 +137,11 @@ Version: opencost-ai-prompt/v0.1
 > one short sentence what you are about to ask it and why … do not
 > substitute a different tool that answers a different question."*
 
-- **Bias toward tools.** Small models (granite4.2:8b, the v0.1
-  default) frequently skip tool calls when the answer "feels"
-  derivable from context. This instruction compensates.
+- **Bias toward tools.** Models — especially small ones like the
+  v0.1 default, granite4.2:8b — frequently skip tool calls when the
+  answer "feels" derivable from context. This instruction
+  compensates; re-check whether it is still needed on the current
+  default, `muse-glimmer-1.5:30b`.
 - **Pre-call narration.** Asking the model to narrate its tool
   intent has two benefits: it gives the streaming client a
   `thinking` event to render, and it makes the audit log (which
@@ -151,13 +153,13 @@ Version: opencost-ai-prompt/v0.1
   where a cost-allocation question the tool cannot answer gets
   silently answered with an asset-cost tool returning a related
   but wrong number.
-- **Granite 4.2 note.** The 8B and 30B tags were trained with
-  agentic RL on tool use, code editing, and terminal/web-search
-  actions inside sandboxed *training* environments (see
-  `docs/architecture.md` §6.3 and `docs/security.md` §5). That
-  training makes the model more inclined to narrate or propose
-  tool-shaped actions than 4.1 was — e.g. suggesting a shell command
-  or a web search when neither is available. It cannot actually
+- **Agent-tuned default model.** The default, Muse Glimmer 1.5, is
+  distilled and tuned for agentic and coding work (as was the
+  previous Granite 4.2 default; see `docs/architecture.md` §6.3 and
+  `docs/security.md` §5). That training makes the model more
+  inclined to narrate or propose tool-shaped actions — e.g.
+  suggesting a shell command or a web search when neither is
+  available. It cannot actually
   invoke anything the bridge does not register as an MCP tool, but a
   narrated proposal reads badly to an end user and should be treated
   as a quality regression to watch for once `internal/prompt` ships.
@@ -271,9 +273,9 @@ the audit log.
 ## 6. Review cadence
 
 The prompt is reviewed at every gateway minor release and any time
-a model-family change is considered (e.g. swapping the default
-from `granite4.2:8b` to `granite4.2:30b`, or a point-release bump
-like 4.1 → 4.2). The review
+a model-family change is considered (e.g. the 2026-12-19 swap of
+the default from `granite4.2:8b` to `muse-glimmer-1.5:30b`, or a
+point-release bump like Glimmer 1.5 → a later 1.x). The review
 answer at least these questions:
 
 1. Did any clause in the prompt measurably improve behaviour on

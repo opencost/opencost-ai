@@ -18,7 +18,7 @@ install:
    from this repo.
 2. The **bridge** image (`ghcr.io/jonigl/ollama-mcp-bridge`), upstream.
 3. The **Ollama** runtime image (`ollama/ollama`), upstream.
-4. The **model weights** (`granite4.2:8b` by default), packaged
+4. The **model weights** (`muse-glimmer-1.5:30b` by default), packaged
    as a GGUF file wrapped in an OCI artefact.
 
 The output is a `helm install` against the chart in
@@ -59,11 +59,13 @@ Three rules the design enforces:
 
 ### On the connected staging host
 
-- `ollama` ≥ 0.30.8 — floor carried over from the Granite 4.1 default;
-  **not yet re-verified against Granite 4.2** (see
-  `docs/architecture.md` §10 decision 6). Confirm against a real
-  `ollama pull granite4.2:8b` on the staging host before relying on
-  this number.
+- `ollama` ≥ 0.40.25 — the first release with the `glimmer-1.5`
+  renderer (verified in Ollama's source: `model/renderers/glimmer15.go`
+  first appears in `v0.40.25-rc0`; 0.40.24 serves Glimmer 1.0 only).
+  Only the release candidate exists today; see `docs/architecture.md`
+  §10 decision 7. The staging host and the in-cluster image should run
+  the same version, because `export-gguf.sh` reads the Modelfile from
+  the staging host's `ollama show`.
 - `oras` ≥ 1.2
 - `crane` (go-containerregistry) for lossless image copy
 - `cosign` ≥ 2.4 (optional, recommended for verification pre-push)
@@ -97,23 +99,28 @@ a content-addressable store, so the GGUF is a single file we can point
 ORAS at.
 
 ```sh
-# 1. Pull on a machine with internet access.
-ollama pull granite4.2:8b
+# 1. Pull on a machine with internet access (~16 GB).
+ollama pull muse-glimmer-1.5:30b
 
 # 2. Locate the GGUF blob that backs the manifest. Ollama stores blobs
 #    under $HOME/.ollama/models/blobs/ as sha256-<hex> filenames on
 #    disk (the colon from the digest is replaced with a dash); the
 #    manifest under $HOME/.ollama/models/manifests/ references the
 #    layer whose mediaType is application/vnd.ollama.image.model.
-./scripts/air-gap/export-gguf.sh granite4.2:8b ./stage/granite4.2-8b.gguf
+#    The Modelfile beside it comes from `ollama show --modelfile`, so
+#    the RENDERER/PARSER lines Glimmer's tool calling depends on
+#    survive. Expect warnings that the vision projector and any DRAFT
+#    (speculative-decoding) model are dropped: the artefact carries one
+#    GGUF, and the gateway sends text only.
+./scripts/air-gap/export-gguf.sh muse-glimmer-1.5:30b ./stage/muse-glimmer-1.5-30b.gguf
 
 # 3. Push the GGUF to the internal registry as an OCI artefact. The
 #    reference uses an `ollama-model/` path prefix by convention so
 #    registry admins can scope policies separately from container
 #    images.
 ./scripts/air-gap/oras-push-model.sh \
-  registry.internal.example/ollama-model/granite4.2-8b:latest \
-  ./stage/granite4.2-8b.gguf
+  registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
+  ./stage/muse-glimmer-1.5-30b.gguf
 ```
 
 `scripts/air-gap/oras-push-model.sh` tags the artefact with the
@@ -121,7 +128,14 @@ ollama pull granite4.2:8b
 itself uses, so the artefact round-trips through Ollama tooling later.
 It also attaches the source `Modelfile` as a separate layer so the
 cluster side has everything needed to run `ollama create` without
-inventing parameters.
+inventing parameters. For Glimmer that Modelfile is load-bearing: it
+carries `RENDERER glimmer-1.5` and `PARSER glimmer`, without which
+Ollama returns tool calls as raw text and the bridge cannot act on
+them. Check that both lines are present before pushing:
+
+```sh
+grep -E '^(RENDERER|PARSER) ' ./stage/muse-glimmer-1.5-30b.Modelfile
+```
 
 The artefact layout on the registry:
 
@@ -142,14 +156,14 @@ installs).
 ```sh
 SRC_GATEWAY=ghcr.io/opencost/opencost-ai-gateway:v0.1.0
 SRC_BRIDGE=ghcr.io/jonigl/ollama-mcp-bridge:v0.2.0
-SRC_OLLAMA=ollama/ollama:0.30.8
+SRC_OLLAMA=ollama/ollama:0.40.25-rc0
 
 DST=registry.internal.example/opencost-ai
 
 ./scripts/air-gap/mirror-images.sh \
   "${SRC_GATEWAY}=${DST}/opencost-ai-gateway:v0.1.0" \
   "${SRC_BRIDGE}=${DST}/ollama-mcp-bridge:v0.2.0" \
-  "${SRC_OLLAMA}=${DST}/ollama:0.30.8"
+  "${SRC_OLLAMA}=${DST}/ollama:0.40.25-rc0"
 ```
 
 The script uses `crane copy` and prints the destination digest for
@@ -182,8 +196,8 @@ this into a real `values.yaml`:
 # ollama:
 #   modelBootstrap:
 #     enabled: true
-#     ociRef: registry.internal.example/ollama-model/granite4.2-8b:latest
-#     modelName: granite4.2:8b
+#     ociRef: registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest
+#     modelName: muse-glimmer-1.5:30b
 ```
 
 When this ships, the Job will borrow the Ollama image (already has
@@ -202,10 +216,10 @@ pre-baked CSI snapshots), skip the Job entirely:
 # the pulled artefact (the push side preserves the operator-supplied
 # basename) and synthesises one if the artefact has none, so this
 # does not break when the source filename was, say,
-# `granite4.2-8b.Modelfile`.
+# `muse-glimmer-1.5-30b.Modelfile`.
 scripts/air-gap/oras-pull-model.sh \
-  registry.internal.example/ollama-model/granite4.2-8b:latest \
-  granite4.2:8b
+  registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
+  muse-glimmer-1.5:30b
 # Ollama writes the registered model into $HOME/.ollama which HOME is
 # relocated to /var/lib/ollama by the StatefulSet (see
 # deploy/helm/opencost-ai/templates/ollama-statefulset.yaml).
@@ -216,7 +230,10 @@ chart:
 
 ```sh
 kubectl -n opencost-ai exec pod/ollama-model-loader -- \
-  ollama list | grep granite4.2:8b
+  ollama list | grep muse-glimmer-1.5:30b
+# Confirm the renderer/parser survived the round trip:
+kubectl -n opencost-ai exec pod/ollama-model-loader -- \
+  ollama show --modelfile muse-glimmer-1.5:30b | grep -E '^(RENDERER|PARSER) '
 ```
 
 ## Step 4 — Install the chart with mirrored images
@@ -245,7 +262,7 @@ bridge:
 ollama:
   image:
     repository: registry.internal.example/opencost-ai/ollama
-    tag: "0.30.8"
+    tag: "0.40.25-rc0"
     digest: sha256:...
   persistence:
     storageClassName: "internal-block"    # explicit, not default
@@ -392,19 +409,24 @@ the Docker config file path) so rotating once covers both.
 
 ### GPU nodes
 
-Nothing in this flow assumes CPU-only inference. If the Ollama pod
-schedules on a GPU node, the `ollama/ollama` image already contains
-the CUDA bits; the model cache is hardware-independent. Add the
-standard `nvidia.com/gpu: 1` resource request under
-`ollama.resources.limits` in your values file.
+The default model needs a GPU: `muse-glimmer-1.5:30b` is a 30B dense
+model (~16 GB at Q4), so plan for roughly 20 GB+ of VRAM — a 24 GB
+card is the practical floor (estimate, pending a measured run). CPU-only
+inference is not a supported configuration for it. The `ollama/ollama`
+image already contains the CUDA bits; the model cache is
+hardware-independent. Add the standard `nvidia.com/gpu: 1` resource
+request under `ollama.resources.limits` in your values file.
 
 ### Licensing
 
-`granite4.2:8b`, `granite4.2:30b`, and `granite4.2:3b` are all
-redistributable under the Apache 2.0 licence — shipping the weights
-into a private registry is covered by it. Teams pushing other
-models are responsible for confirming the licence terms of their
-chosen weights before mirroring.
+**Open question — blocks release.** `muse-glimmer-1.5:30b` is
+reported as Apache 2.0 *plus* Meta's Usage Policy; the licence text
+that ships with the weights has not yet been reviewed by the project
+(`docs/architecture.md` §10). The export flow carries Ollama's
+`LICENSE` directives into the staged Modelfile, so the licence text
+travels with the artefact — read it before mirroring. Teams pushing
+other models are responsible for confirming the licence terms of
+their chosen weights before mirroring.
 
 ### What is explicitly not supported in v0.1
 
@@ -427,10 +449,11 @@ Cross-reference with `docs/architecture.md` §10:
 - Decision 1/2: **MCP transport is `streamable_http`.** The bridge
   config rendered by the chart already uses this, no air-gap-specific
   change.
-- Decision 5: **Default model is `granite4.2:8b`.** The VRAM
-  floor (~7 GB for the 8B default, ~18 GB for `granite4.2:30b`)
+- Decision 7: **Default model is `muse-glimmer-1.5:30b`** on
+  `ollama` 0.40.25-rc0. The VRAM floor (roughly 20 GB+, estimate)
   determines node sizing on the cluster side and Helm
-  `ollama.resources.limits` values.
+  `ollama.resources.limits` values. The weights licence is an open
+  question that blocks release.
 
 If this document and `docs/architecture.md` disagree, the architecture
 doc wins and this one needs a fix in the same PR that makes them
