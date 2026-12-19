@@ -99,19 +99,25 @@ a content-addressable store, so the GGUF is a single file we can point
 ORAS at.
 
 ```sh
-# 1. Pull on a machine with internet access (~16 GB).
+# 1. Pull on a Linux machine with internet access (~19 GB: 15.7 GB
+#    GGUF + 1.7 GB vision projector + 1.9 GB draft model). The tag is
+#    a manifest list with an MLX (safetensors) and a llama.cpp (GGUF)
+#    variant; on Linux Ollama selects the GGUF one. Do not stage on
+#    Apple silicon — Ollama may pick the MLX variant there, which the
+#    export rejects.
 ollama pull muse-glimmer-1.5:30b
 
-# 2. Locate the GGUF blob that backs the manifest. Ollama stores blobs
-#    under $HOME/.ollama/models/blobs/ as sha256-<hex> filenames on
-#    disk (the colon from the digest is replaced with a dash); the
-#    manifest under $HOME/.ollama/models/manifests/ references the
-#    layer whose mediaType is application/vnd.ollama.image.model.
-#    The Modelfile beside it comes from `ollama show --modelfile`, so
-#    the RENDERER/PARSER lines Glimmer's tool calling depends on
-#    survive. Expect warnings that the vision projector and any DRAFT
-#    (speculative-decoding) model are dropped: the artefact carries one
-#    GGUF, and the gateway sends text only.
+# 2. Export the GGUF blob plus a Modelfile. The script asks Ollama
+#    which blob backs the tag (first FROM of `ollama show
+#    --modelfile`), so it works with Ollama >= 0.40's manifests-v2/
+#    layout and manifest lists; it checks the blob sits in
+#    $OLLAMA_MODELS/blobs/ and verifies its sha256. The Modelfile comes
+#    from the same `ollama show` output, so the RENDERER/PARSER lines
+#    Glimmer's tool calling depends on survive. Expect warnings that
+#    the vision projector and DRAFT model are dropped: the artefact
+#    carries one GGUF and the gateway sends text only. Dropping DRAFT
+#    loses speculative decoding, so air-gapped inference will be
+#    slower than a connected `ollama pull` (not yet measured).
 ./scripts/air-gap/export-gguf.sh muse-glimmer-1.5:30b ./stage/muse-glimmer-1.5-30b.gguf
 
 # 3. Push the GGUF to the internal registry as an OCI artefact. The
@@ -419,10 +425,14 @@ request under `ollama.resources.limits` in your values file.
 
 ### Licensing
 
-**Open question — blocks release.** `muse-glimmer-1.5:30b` is
-reported as Apache 2.0 *plus* Meta's Usage Policy; the licence text
-that ships with the weights has not yet been reviewed by the project
-(`docs/architecture.md` §10). The export flow carries Ollama's
+**Open question — blocks release.** `muse-glimmer-1.5:30b` ships
+four licence layers: the Apache 2.0 text, a publisher notice, and the
+**Muse Glimmer Usage Policy** (an acceptable-use policy listing
+prohibited uses — among them military/ITAR applications and operation
+of critical infrastructure) with its own notice. Whether that is
+acceptable for this project's default is undecided
+(`docs/architecture.md` §10 decision 7); operators in restricted
+sectors should take their own advice. The export flow carries Ollama's
 `LICENSE` directives into the staged Modelfile, so the licence text
 travels with the artefact — read it before mirroring. Teams pushing
 other models are responsible for confirming the licence terms of

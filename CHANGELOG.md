@@ -16,8 +16,9 @@ gateway release that ships them, referencing the prompt version tag.
   documented model; `granite4.2:3b` remains only as a CI smoke model.
   Operators need a GPU with roughly 20 GB+ of VRAM (estimate). See
   `docs/architecture.md` §6.3 and §10 decision 7. **Release blockers
-  recorded there:** the weights licence (reported as Apache 2.0 plus
-  Meta's Usage Policy) is unreviewed, and the chart pins an Ollama
+  recorded there:** whether the weights licence — Apache 2.0 plus the
+  Muse Glimmer Usage Policy, an acceptable-use policy — is acceptable
+  for an OpenCost default is undecided, and the chart pins an Ollama
   release candidate.
 - Chart: `ollama.image.tag` 0.30.8 → **0.40.25-rc0** (first Ollama
   build with the `glimmer-1.5` renderer); `ollama.persistence.size`
@@ -27,8 +28,15 @@ gateway release that ships them, referencing the prompt version tag.
   absent) Modelfile layer, so `RENDERER`/`PARSER`, `PARAMETER` and
   `LICENSE` directives survive the air-gap round trip. Without this,
   Glimmer loads in the cluster but returns tool calls as raw text.
-  The script now also fails legibly on Ollama manifest lists, and
-  removes the staged GGUF if the Modelfile cannot be derived.
+  The GGUF blob is now also located via `ollama show` instead of by
+  parsing Ollama's manifest store, which Ollama 0.40 moved to a
+  `manifests-v2/` layout and which stores `muse-glimmer-1.5` as a
+  manifest list — the old lookup could not find it at all. The blob
+  path is validated (sha256 basename, inside the store's `blobs/`)
+  and checksum-verified; `jq` is no longer required; nothing is left
+  staged on failure. New offline test:
+  `test/airgap/export-gguf-test.sh`, run in the `airgap-e2e`
+  workflow.
   `oras-pull-model.sh` warns when it has to synthesise a FROM-only
   Modelfile.
 

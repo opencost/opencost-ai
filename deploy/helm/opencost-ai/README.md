@@ -158,10 +158,13 @@ smaller Glimmer size.
   Only the `0.40.25-rc0` release candidate exists today, so the chart
   pins it. Do not run an older image: 0.40.24 and earlier lack the
   `glimmer-1.5` renderer.
-- **Licence:** reported as Apache 2.0 plus Meta's Usage Policy — not
-  the plain Apache 2.0 the previous Granite default carried. Recorded
-  as an open question in `docs/architecture.md` §10; review the
-  licence text that ships with the weights before deploying.
+- **Licence:** Apache 2.0 plus the Muse Glimmer Usage Policy, an
+  acceptable-use policy that prohibits, among other things, military/
+  ITAR applications and operation of critical infrastructure — not
+  the plain Apache 2.0 the previous Granite default carried. Whether
+  it is acceptable for this project's default is an open question in
+  `docs/architecture.md` §10; read it (`ollama show --license
+  muse-glimmer-1.5:30b`) before deploying.
 
 To run a different Ollama model, pull or `ollama create` it on the PVC
 and override the default:

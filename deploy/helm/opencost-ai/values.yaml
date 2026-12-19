@@ -279,9 +279,10 @@ ollama:
     port: 11434
     annotations: {}
 
-  # PVC for the model cache. Sized for muse-glimmer-1.5:30b (~16 GB
-  # Q4 weights, plus any vision-projector / draft layers the library
-  # tag carries) with headroom for one re-pull. Override for
+  # PVC for the model cache. Sized for muse-glimmer-1.5:30b: a
+  # connected `ollama pull` fetches ~19 GB (15.7 GB Q4 GGUF + 1.7 GB
+  # vision projector + 1.9 GB draft model); the air-gap artefact is the
+  # GGUF only. 40Gi leaves headroom for one re-pull. Override for
   # multi-model deployments.
   persistence:
     enabled: true

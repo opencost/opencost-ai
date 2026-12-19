@@ -86,6 +86,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
+      # Offline unit tests for the GGUF export (stub ollama, fake blob
+      # store). Runs first: it needs no downloaded tooling, and a
+      # broken export is cheaper to report before kind spins up.
+      - name: Test export-gguf.sh
+        run: bash test/airgap/export-gguf-test.sh
+
       # Supply-chain note: every binary fetched below is verified
       # against the SHA256 published alongside the release. The check
       # relies on the release CDN serving a truthful checksum file,

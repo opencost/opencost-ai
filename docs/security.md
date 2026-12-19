@@ -390,6 +390,15 @@ not ambiguous.
 - Model weights ship as OCI artefacts via ORAS; the same
   `cosign verify` + registry policy the operator already uses
   for images applies.
+- `export-gguf.sh` takes the GGUF blob path from the first `FROM` of
+  `ollama show --modelfile` (Ollama >= 0.40 stores manifests under
+  `manifests-v2/` and as manifest lists, which the script no longer
+  parses). The path is only used if its basename is
+  `sha256-<64 hex>` and its symlink-resolved parent is the store's
+  `blobs/` directory, and the copy is then checked against that
+  digest — so a tampered `ollama show` cannot make the script copy an
+  arbitrary file. `test/airgap/export-gguf-test.sh` covers the escape,
+  outside-store, MLX-variant and checksum-mismatch cases in CI.
 - The staged Modelfile is derived from the staging host's
   `ollama show --modelfile` (needed so Glimmer's RENDERER/PARSER
   survive). `export-gguf.sh` rewrites the only file-reference
@@ -458,10 +467,11 @@ not ambiguous.
   coordinated with the upstream maintainer and tracked in
   `SECURITY.md` scope.
 - **Model licensing — open, blocks release.** The default model
-  (`muse-glimmer-1.5:30b`) is reported as Apache 2.0 *plus* Meta's
-  Usage Policy, not the plain Apache 2.0 the previous Granite default
-  carried. The licence text has not been reviewed by the project;
-  `docs/architecture.md` §10 decision 7 tracks it. An operator
+  (`muse-glimmer-1.5:30b`) ships under Apache 2.0 *plus* the Muse
+  Glimmer Usage Policy (an acceptable-use policy), not the plain
+  Apache 2.0 the previous Granite default carried. Whether that is
+  acceptable for the default is undecided; `docs/architecture.md` §10
+  decision 7 quotes the relevant clauses and tracks it. An operator
   overriding to another model takes responsibility for that
   licence fit.
 - **Pre-release inference runtime.** Glimmer 1.5 needs Ollama

@@ -7,16 +7,24 @@
 # Example:
 #   export-gguf.sh muse-glimmer-1.5:30b ./stage/muse-glimmer-1.5-30b.gguf
 #
-# The Ollama on-disk layout stores each model as a manifest plus a set
-# of sha256-addressed blobs. The manifest references one layer with
-# mediaType application/vnd.ollama.image.model — that layer is the
-# GGUF. This script reads the manifest, locates the blob, copies it to
-# the requested path, and also emits the Modelfile beside it (derived
-# from `ollama show --modelfile`, so RENDERER/PARSER/PARAMETER/LICENSE
-# survive) so the air-gap side has everything needed for
-# `ollama create`.
+# Ollama stores each model as content-addressed blobs under
+# $OLLAMA_MODELS/blobs/sha256-<hex>. Rather than parse Ollama's
+# manifest store (whose layout changed in 0.40: a `manifests-v2/`
+# tree, and manifest *lists* with one child per runner variant —
+# muse-glimmer-1.5 ships that way), this script asks Ollama itself:
+# the first FROM line of `ollama show --modelfile <tag>` is the
+# resolved GGUF blob path for the variant this host would run. The
+# script validates that path, copies the blob, verifies its sha256
+# against the digest in its filename, and emits a Modelfile beside it
+# (derived from the same `ollama show` output, so RENDERER/PARSER/
+# PARAMETER/LICENSE survive) so the air-gap side has everything needed
+# for `ollama create`.
 #
-# Dependencies: ollama, jq, sha256sum.
+# Run it on a Linux staging host: on Apple silicon Ollama may select
+# a model's MLX (safetensors) variant, which is not a GGUF and is
+# rejected below.
+#
+# Dependencies: ollama, sha256sum.
 
 set -euo pipefail
 
@@ -28,7 +36,7 @@ fi
 tag="$1"
 out="$2"
 
-for cmd in ollama jq sha256sum; do
+for cmd in ollama sha256sum; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "missing required command: ${cmd}" >&2
     exit 3
@@ -39,95 +47,60 @@ done
 # connected host if it is not. This script deliberately does not call
 # `ollama pull` on the caller's behalf — the whole point is that the
 # next step may run disconnected.
-if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fqx "${tag}"; then
-  # -F: tags contain regex metachars (e.g. muse-glimmer-1.5:30b); fixed
-  # string match avoids false positives/negatives.
+if ! ollama list 2>/dev/null | awk -v tag="${tag}" 'NR>1 && $1 == tag { found = 1 } END { exit !found }'; then
+  # awk string equality, not a regex: tags contain regex metachars
+  # (e.g. muse-glimmer-1.5:30b). awk reads to EOF, so there is no
+  # grep -q early-exit/SIGPIPE race under pipefail.
   echo "model tag not found locally: ${tag}" >&2
   echo "run: ollama pull ${tag}" >&2
   exit 4
 fi
 
 ollama_home="${OLLAMA_MODELS:-${HOME}/.ollama/models}"
-if [[ ! -d "${ollama_home}" ]]; then
-  echo "ollama model store not found at ${ollama_home}" >&2
+if [[ ! -d "${ollama_home}/blobs" ]]; then
+  echo "ollama blob store not found at ${ollama_home}/blobs" >&2
   echo "set OLLAMA_MODELS if you overrode the default" >&2
   exit 5
 fi
+blobs_dir="$(cd "${ollama_home}/blobs" && pwd -P)"
 
-# Manifest path convention: manifests/<registry>/<ns>/<name>/<tag>.
-# For `ollama pull` of library models that's registry.ollama.ai/library;
-# other pull sources (Ollama Registry, private mirrors) land under
-# their own registry host directory. Try the canonical path first,
-# then fall back to a glob over the manifests tree.
-name="${tag%%:*}"
-ver="${tag#*:}"
-manifest_path=""
-canonical="${ollama_home}/manifests/registry.ollama.ai/library/${name}/${ver}"
-if [[ -f "${canonical}" ]]; then
-  manifest_path="${canonical}"
+if ! show_output="$(ollama show --modelfile "${tag}")"; then
+  echo "ollama show --modelfile ${tag} failed" >&2
+  exit 10
 fi
 
-if [[ -z "${manifest_path}" ]]; then
-  # Users pulling from alternate registries end up under a different
-  # path prefix. The (name, tag) pair alone is unique enough under
-  # manifests/ to disambiguate in practice.
-  manifest_path="$(find "${ollama_home}/manifests" -type f -path "*/${name}/${ver}" -print -quit 2>/dev/null || true)"
-fi
-
-if [[ -z "${manifest_path}" || ! -f "${manifest_path}" ]]; then
-  echo "could not locate manifest for ${tag} under ${ollama_home}/manifests" >&2
+# Ollama always writes the model reference as the first directive.
+# awk reads to EOF (no early exit) so printf never sees SIGPIPE under
+# pipefail.
+from_line="$(printf '%s\n' "${show_output}" | awk '!/^#/ && NF && !done { print; done = 1 }')"
+if [[ "${from_line}" != FROM\ * ]]; then
+  echo "unexpected ollama show output for ${tag}: first directive is not FROM" >&2
   exit 6
 fi
+blob_file="${from_line#FROM }"
 
-# Ollama ≥ 0.40 can store a tag as a manifest list (one child per
-# runner variant). A list has no layers of its own; resolving the
-# selected child is not implemented here, so fail legibly rather
-# than with a jq "cannot iterate over null".
-manifest_media_type="$(jq -r '.mediaType // ""' "${manifest_path}")"
-if [[ "${manifest_media_type}" == "application/vnd.ollama.manifest.list.v2+json" ]]; then
-  echo "manifest for ${tag} is a manifest list; this script only supports single manifests" >&2
+# The path comes from Ollama's own store, so today's threat model
+# requires an already-tampered local store for this to matter — but
+# validating the shape before it touches cp is cheap. A value like
+# "../../../etc/shadow" must never reach cp -f. Require
+# <blobs_dir>/sha256-<64 hex>, compared after resolving symlinks.
+blob_name="$(basename "${blob_file}")"
+if [[ ! "${blob_name}" =~ ^sha256-[0-9a-f]{64}$ ]]; then
+  echo "${tag}: model reference is not a GGUF blob: ${blob_file}" >&2
+  echo "(an MLX/safetensors variant? run this on a Linux staging host)" >&2
   exit 7
 fi
-
-# Each layer object has digest (sha256:...) and mediaType. The GGUF
-# layer is application/vnd.ollama.image.model. Require exactly one
-# match — multi-part GGUFs could in principle produce more than one
-# layer of this type, and feeding a newline-separated digest into
-# the blob-path construction below would produce an invalid path
-# that silently resolves to "not found". Fail loudly here instead.
-gguf_count="$(jq '[.layers[] | select(.mediaType == "application/vnd.ollama.image.model")] | length' "${manifest_path}")"
-if [[ "${gguf_count}" -eq 0 ]]; then
-  echo "manifest for ${tag} has no application/vnd.ollama.image.model layer" >&2
-  exit 7
-fi
-if [[ "${gguf_count}" -gt 1 ]]; then
-  echo "manifest for ${tag} has ${gguf_count} GGUF layers; this script only supports single-layer models" >&2
-  exit 7
-fi
-gguf_digest="$(jq -r 'first(.layers[] | select(.mediaType == "application/vnd.ollama.image.model") | .digest)' "${manifest_path}")"
-
-# The digest feeds directly into a blobs/ path below. It came from
-# a manifest already resident on disk (written by a prior, separate
-# `ollama pull`), so today's threat model requires an already-tampered
-# local store for this to matter — but validating the shape before it
-# touches a path is cheap, and the script already applies this same
-# discipline to `tag` (grep -F, not a raw regex) for the same reason.
-# A value like "sha256:../../../etc/shadow" must never reach cp -f.
-validate_digest() {
-  local label="$1" digest="$2"
-  if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "manifest for ${tag} has a malformed ${label} digest: ${digest}" >&2
-    exit 7
-  fi
-}
-validate_digest "GGUF" "${gguf_digest}"
-
-# Blob path: blobs/sha256-<hex>  (Ollama replaces the ':' with '-').
-blob_file="${ollama_home}/blobs/${gguf_digest/:/-}"
 if [[ ! -f "${blob_file}" ]]; then
   echo "GGUF blob missing on disk: ${blob_file}" >&2
   exit 8
 fi
+blob_parent="$(cd "$(dirname "${blob_file}")" && pwd -P)"
+if [[ "${blob_parent}" != "${blobs_dir}" ]]; then
+  echo "${tag}: blob ${blob_file} is outside ${blobs_dir}" >&2
+  echo "set OLLAMA_MODELS to the store the ollama server uses" >&2
+  exit 7
+fi
+gguf_digest="sha256:${blob_name#sha256-}"
 
 mkdir -p "$(dirname "${out}")"
 cp -f "${blob_file}" "${out}"
@@ -161,11 +134,6 @@ fi
 # so that a line inside a licence text that happens to begin with
 # "FROM" is never rewritten.
 modelfile_out="${out%.gguf}.Modelfile"
-if ! show_output="$(ollama show --modelfile "${tag}")"; then
-  echo "ollama show --modelfile ${tag} failed" >&2
-  rm -f "${out}"
-  exit 10
-fi
 
 {
   echo "# Generated by export-gguf.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)"

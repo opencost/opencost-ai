@@ -518,21 +518,36 @@ treats these as settled and implements against them.
      KV cache). Chart defaults raised: PVC 20Gi → 40Gi, Ollama memory
      limit 8Gi → 24Gi. Neither number is measured yet.
    - **Air-gap export:** `export-gguf.sh` now derives the Modelfile
-     from `ollama show --modelfile` so RENDERER/PARSER survive (§6.3).
-   - **OPEN — weights licence (blocks release).** Glimmer 1.5 is
-     reported as Apache 2.0 *plus* Meta's Usage Policy (secondary
-     sources and model-card summaries; the licence text itself has not
-     been read by the project). That ends decision 5's "no per-weight
-     licensing check" posture. Before any release with this default,
-     a maintainer must read the licence text that ships with the
-     weights and record here whether the Usage Policy is acceptable for
-     an OpenCost (CNCF) default. Per `CLAUDE.md`, this must not be
+     from `ollama show --modelfile` so RENDERER/PARSER survive, and
+     locates the GGUF the same way (§6.3). The draft model is not
+     carried, so air-gapped installs lose speculative decoding;
+     carrying it as a second ORAS layer is a follow-up.
+   - **Verified against the Ollama registry (2026-12-19).**
+     `muse-glimmer-1.5:30b` (and `:latest`) is a manifest list with an
+     MLX/safetensors child and a llama.cpp/GGUF child. The GGUF child's
+     config sets `renderer: glimmer-1.5`, `parser: glimmer`,
+     `capabilities: [completion, vision, tools, thinking]` and
+     `requires: 0.40.25`; Ollama strips the prerelease suffix when
+     checking `requires`, so `0.40.25-rc0` satisfies it. Layers: Q4
+     GGUF 15.7 GB, vision projector 1.7 GB, draft model 1.9 GB, four
+     licence layers, params (`temperature 1, top_k 64, top_p 0.95`).
+   - **OPEN — weights licence (blocks release).** The licence layers
+     shipped with the weights are the Apache License 2.0 text, a
+     publisher notice ("licensed under the Apache License 2.0"), and
+     the **Muse Glimmer Usage Policy** with its own notice. The Usage
+     Policy is an acceptable-use policy on top of Apache 2.0: users
+     "should not use, or allow others to use" the model for listed
+     purposes, including military/warfare and ITAR-controlled
+     applications, operation of critical infrastructure, and
+     "unauthorized or unlicensed practice of any profession including
+     ... financial"; it also states the model is "not intended for
+     individuals under the age of 18". That ends decision 5's "no
+     per-weight licensing check" posture. Before any release with this
+     default, a maintainer must decide — and record here — whether an
+     acceptable-use policy is acceptable for an OpenCost (CNCF) default
+     whose primary deployment target (air-gapped clusters) overlaps
+     with the restricted sectors. Per `CLAUDE.md`, this must not be
      answered in code.
-   - **Open — exact Ollama tag.** `muse-glimmer-1.5:30b` follows the
-     library naming seen for this model (`muse-glimmer-1.5`,
-     `muse-glimmer-1.5:30b-mlx-bf16`) but was not confirmed against
-     the registry when adopted. Confirm with `ollama pull` before
-     release.
 
 ---
 
