@@ -563,7 +563,8 @@ treats these as settled and implements against them.
      The bridge sends `tool_name` from `v0.7.0` and collects
      per-frame tool calls from `v0.12.1`; `v0.12.2` is the latest
      release. The bump is not a tag change alone. ghcr.io publishes
-     no `v0.2.0` image at all (its oldest release tag is `v0.10.0`).
+     no `v0.2.0` image at all (its tags go from `v0.0.1.dev*`
+     straight to `v0.10.0`).
      The chart also configures the bridge through `OLLAMA_HOST` and
      `MCP_CONFIG_PATH` env vars, which no release reads: `v0.12.x`
      takes `OLLAMA_URL` and `--config`. The bump also needs checking
