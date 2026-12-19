@@ -223,9 +223,9 @@ Why Glimmer, and what changed against Granite:
   is the practical floor. There is no documented low-memory fallback.
 - **Runtime floor.** Ollama serves Glimmer 1.5 through a built-in
   renderer/parser pair (`RENDERER glimmer-1.5`, `PARSER glimmer`), not
-  a GGUF chat template. The renderer first appears in `v0.40.25-rc0`;
-  0.40.24 serves Glimmer 1.0 only. The chart pins the RC (§10
-  decision 7).
+  a GGUF chat template. The renderer first appears in `v0.40.25`
+  (first tagged as `v0.40.25-rc0`, same commit); 0.40.24 serves
+  Glimmer 1.0 only. The chart pins 0.40.25 (§10 decision 7).
 - **Air-gap Modelfile is load-bearing.** Because RENDERER/PARSER live
   in the model's config blob rather than in the GGUF, the air-gap
   export derives its Modelfile from `ollama show --modelfile`
@@ -237,13 +237,15 @@ Why Glimmer, and what changed against Granite:
   parser converts both into structured `tool_calls`, so the bridge and
   gateway see the same shape as before. Not yet exercised end to end
   against the bridge — validate before release.
-- **Reasoning effort defaults to high.** Ollama's Glimmer renderer
-  maps an unset `think` to `high` and `think: false` to `none`
-  (`model/renderers/glimmer.go`). The gateway does not send `think`
-  today, so every request runs at high effort on a 30B dense model;
-  latency against the 120 s `OPENCOST_AI_REQUEST_TIMEOUT` is
-  unmeasured. A gateway-side effort setting is a candidate v0.2
-  change.
+- **Reasoning effort defaults to the maximum.** For Glimmer 1.5,
+  Ollama treats an unset `think` as `xhigh`, the highest of its four
+  levels (`low`, `medium`, `high`, `xhigh`), and maps `think: false`
+  to `low`: reasoning cannot be switched off
+  (`model/renderers/glimmer.go` and `glimmer15.go`, v0.40.25). The gateway does not send
+  `think` today, so every request runs at maximum effort on a 30B
+  dense model; latency against the 120 s
+  `OPENCOST_AI_REQUEST_TIMEOUT` is unmeasured. A gateway-side effort
+  setting is a candidate v0.2 change.
 - **Evidence quality.** Glimmer 1.5 was released 2026-12-18; no
   independent tool-calling benchmarks existed when it was adopted.
   The decision rests on the project lead's judgement, not on measured
@@ -509,11 +511,10 @@ treats these as settled and implements against them.
    (`ibm-granite/granite-4.2-language-models` README: BFCL v4 52.4 for
    the 8B vs 64.4 for Gemma 4 26B-A4B), and the project lead prefers
    Glimmer. Trade-offs are recorded in §6.3. Specifics:
-   - **Runtime pin: `ollama/ollama:0.40.25-rc0`** (release candidate).
-     It is the first build with the `glimmer-1.5` renderer; 0.40.24
-     stable serves Glimmer 1.0 only. **Do not tag an opencost-ai
-     release while the chart pins an RC**; move to 0.40.25 stable when
-     it ships and re-run the air-gap round trip.
+   - **Runtime pin: `ollama/ollama:0.40.25`.** It is the first
+     release with the `glimmer-1.5` renderer (tagged from the same
+     commit as `v0.40.25-rc0`); 0.40.24 serves Glimmer 1.0 only. The
+     image is published for linux/amd64 and linux/arm64.
    - **VRAM floor:** roughly 20 GB+ (estimate; ~16 GB Q4 weights plus
      KV cache). Chart defaults raised: PVC 20Gi → 40Gi, Ollama memory
      limit 8Gi → 24Gi. Neither number is measured yet.
@@ -527,8 +528,7 @@ treats these as settled and implements against them.
      MLX/safetensors child and a llama.cpp/GGUF child. The GGUF child's
      config sets `renderer: glimmer-1.5`, `parser: glimmer`,
      `capabilities: [completion, vision, tools, thinking]` and
-     `requires: 0.40.25`; Ollama strips the prerelease suffix when
-     checking `requires`, so `0.40.25-rc0` satisfies it. Layers: Q4
+     `requires: 0.40.25`. Layers: Q4
      GGUF 15.7 GB, vision projector 1.7 GB, draft model 1.9 GB, four
      licence layers, params (`temperature 1, top_k 64, top_p 0.95`).
    - **OPEN — weights licence (blocks release).** The licence layers
@@ -548,6 +548,27 @@ treats these as settled and implements against them.
      whose primary deployment target (air-gapped clusters) overlaps
      with the restricted sectors. Per `CLAUDE.md`, this must not be
      answered in code.
+   - **OPEN — bridge (blocks release).** The chart pins
+     `jonigl/ollama-mcp-bridge` `v0.2.0`, which cannot complete a
+     Glimmer 1.5 tool round (verified in both sources, 2026-12-19):
+     - It appends each tool result as `{"role": "tool", "name": ...}`.
+       Ollama's `api.Message` has `tool_name` / `tool_call_id`, not
+       `name`, so the name is dropped. The Glimmer 1.5 renderer then
+       rejects the follow-up request ("glimmer: tool message has no
+       name or call ID").
+     - Its streaming path stops at the first frame that carries
+       `tool_calls`, so a second parallel call, which arrives in a
+       later frame, is lost.
+
+     The bridge sends `tool_name` from `v0.7.0` and collects
+     per-frame tool calls from `v0.12.1`; `v0.12.2` is the latest
+     release. The bump is not a tag change alone. ghcr.io publishes
+     no `v0.2.0` image at all (its oldest release tag is `v0.10.0`).
+     The chart also configures the bridge through `OLLAMA_HOST` and
+     `MCP_CONFIG_PATH` env vars, which no release reads: `v0.12.x`
+     takes `OLLAMA_URL` and `--config`. The bump also needs checking
+     against the chart's non-root, read-only-root securityContext.
+     It is tracked as its own change.
 
 ---
 

@@ -17,6 +17,11 @@
 # The script is idempotent: if the tag is already registered with a
 # matching blob, `ollama create` is a no-op on the PVC.
 #
+# Environment:
+#   ORAS_PLAIN_HTTP=1                  pull over plain HTTP (test registries)
+#   OPENCOST_AI_ALLOW_BARE_MODELFILE=1 accept an artefact without a
+#                                      Modelfile layer (see below)
+#
 # Dependencies: oras, ollama.
 
 set -euo pipefail
@@ -80,10 +85,20 @@ if [[ -z "${gguf}" ]]; then
 fi
 
 if [[ -z "${modelfile}" ]]; then
-  # Synthesise a minimal Modelfile. `ollama create` requires one.
-  # A bare FROM carries no RENDERER/PARSER: model families that need
-  # them (muse-glimmer-1.5) will load but return tool calls as raw
-  # text. Artefacts from oras-push-model.sh always carry a Modelfile.
+  # Fail closed. A synthesised `FROM ./x.gguf` Modelfile carries no
+  # RENDERER/PARSER (current Ollama keeps those in the config blob,
+  # not in the GGUF), so a model family that needs them —
+  # muse-glimmer-1.5, the chart default — would register and load but
+  # return tool calls as raw text, which breaks the bridge with no
+  # error at install time. Artefacts from oras-push-model.sh always
+  # carry a Modelfile. Opt in to the bare-FROM fallback only for a
+  # model you know needs no built-in renderer.
+  if [[ "${OPENCOST_AI_ALLOW_BARE_MODELFILE:-0}" != "1" ]]; then
+    echo "${ref} has no *.Modelfile layer" >&2
+    echo "re-stage it with scripts/air-gap/export-gguf.sh and oras-push-model.sh" >&2
+    echo "(set OPENCOST_AI_ALLOW_BARE_MODELFILE=1 to synthesise FROM-only, without RENDERER/PARSER)" >&2
+    exit 5
+  fi
   echo "warning: ${ref} has no *.Modelfile; synthesising FROM-only (no RENDERER/PARSER)" >&2
   modelfile="${workdir}/synth.Modelfile"
   cat > "${modelfile}" <<MODELFILE

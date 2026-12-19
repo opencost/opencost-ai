@@ -259,6 +259,73 @@ func TestAsk_Streaming_HappyPath(t *testing.T) {
 	}
 }
 
+// TestAsk_Streaming_ThinkingShapes pins where reasoning text is read
+// from. Ollama's /api/chat (what the bridge proxies) nests it under
+// message.thinking; the top-level field is the /api/generate shape and
+// is only a fallback. A regression here silently drops every thinking
+// event for chat-template reasoning models such as muse-glimmer.
+func TestAsk_Streaming_ThinkingShapes(t *testing.T) {
+	t.Parallel()
+	done := bridge.ChatStreamChunk{Message: bridge.Message{Role: "assistant"}, Done: true, DoneReason: "stop"}
+	cases := []struct {
+		name  string
+		chunk bridge.ChatStreamChunk
+		want  string
+	}{
+		{
+			name:  "nested message.thinking (api/chat shape)",
+			chunk: bridge.ChatStreamChunk{Message: bridge.Message{Role: "assistant", Thinking: "nested"}},
+			want:  "nested",
+		},
+		{
+			name:  "top-level thinking fallback",
+			chunk: bridge.ChatStreamChunk{Message: bridge.Message{Role: "assistant"}, Thinking: "top"},
+			want:  "top",
+		},
+		{
+			name: "nested wins over top-level",
+			chunk: bridge.ChatStreamChunk{
+				Message:  bridge.Message{Role: "assistant", Thinking: "nested"},
+				Thinking: "top",
+			},
+			want: "nested",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gw, _, _ := newStreamingServer(t, []bridge.ChatStreamChunk{tc.chunk, done}, 0)
+			req, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/ask",
+				strings.NewReader(`{"query":"why?","stream":true}`))
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer secret")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+			defer resp.Body.Close()
+
+			var got []string
+			for _, f := range readSSEFrames(t, resp.Body) {
+				if f.Event != "thinking" {
+					continue
+				}
+				var ev thinkingEvent
+				if err := json.Unmarshal([]byte(f.Data), &ev); err != nil {
+					t.Fatalf("decode thinking: %v", err)
+				}
+				got = append(got, ev.Text)
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("thinking events = %q, want [%q]", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAsk_Streaming_IncludesQueryWhenOptedIn(t *testing.T) {
 	t.Parallel()
 	chunks := []bridge.ChatStreamChunk{

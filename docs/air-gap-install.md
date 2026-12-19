@@ -61,16 +61,21 @@ Three rules the design enforces:
 
 - `ollama` ≥ 0.40.25 — the first release with the `glimmer-1.5`
   renderer (verified in Ollama's source: `model/renderers/glimmer15.go`
-  first appears in `v0.40.25-rc0`; 0.40.24 serves Glimmer 1.0 only).
-  Only the release candidate exists today; see `docs/architecture.md`
-  §10 decision 7. The staging host and the in-cluster image should run
-  the same version, because `export-gguf.sh` reads the Modelfile from
-  the staging host's `ollama show`.
+  first appears in `v0.40.25-rc0`; 0.40.24 serves Glimmer 1.0 only;
+  stable `v0.40.25` is tagged from the same commit as the RC). See
+  `docs/architecture.md` §10 decision 7. The staging host and the
+  in-cluster image should run the same version, because
+  `export-gguf.sh` reads the Modelfile from the staging host's
+  `ollama show`.
 - `oras` ≥ 1.2
 - `crane` (go-containerregistry) for lossless image copy
 - `cosign` ≥ 2.4 (optional, recommended for verification pre-push)
 - `helm` ≥ 3.16 and `kubectl` ≥ 1.31
-- ~20 GB free disk (weights + image layers)
+- ~40 GB free disk: the pull lands ~19 GB in Ollama's store (GGUF,
+  vision projector and draft model), `export-gguf.sh` writes a second
+  ~16 GB copy of the GGUF to the staging directory, and the mirrored
+  image layers need a few GB more (more again with `OCI_LAYOUT`
+  tarballs)
 
 ### On the disconnected cluster
 
@@ -118,6 +123,16 @@ ollama pull muse-glimmer-1.5:30b
 #    carries one GGUF and the gateway sends text only. Dropping DRAFT
 #    loses speculative decoding, so air-gapped inference will be
 #    slower than a connected `ollama pull` (not yet measured).
+#
+#    The script reads blobs straight from Ollama's store, so it must
+#    know where that is and be able to read it. With the Linux
+#    installer's systemd service, the store belongs to the `ollama`
+#    user: set OLLAMA_MODELS=/usr/share/ollama/.ollama/models (not
+#    ~/.ollama/models). The installer adds your user to the `ollama`
+#    group, which takes effect at your next login; if the service
+#    user's home is not group-readable on your distro, run the script
+#    as that user instead. A "blob store not found" error (exit 5)
+#    usually means OLLAMA_MODELS points at the wrong store.
 ./scripts/air-gap/export-gguf.sh muse-glimmer-1.5:30b ./stage/muse-glimmer-1.5-30b.gguf
 
 # 3. Push the GGUF to the internal registry as an OCI artefact. The
@@ -162,14 +177,14 @@ installs).
 ```sh
 SRC_GATEWAY=ghcr.io/opencost/opencost-ai-gateway:v0.1.0
 SRC_BRIDGE=ghcr.io/jonigl/ollama-mcp-bridge:v0.2.0
-SRC_OLLAMA=ollama/ollama:0.40.25-rc0
+SRC_OLLAMA=ollama/ollama:0.40.25
 
 DST=registry.internal.example/opencost-ai
 
 ./scripts/air-gap/mirror-images.sh \
   "${SRC_GATEWAY}=${DST}/opencost-ai-gateway:v0.1.0" \
   "${SRC_BRIDGE}=${DST}/ollama-mcp-bridge:v0.2.0" \
-  "${SRC_OLLAMA}=${DST}/ollama:0.40.25-rc0"
+  "${SRC_OLLAMA}=${DST}/ollama:0.40.25"
 ```
 
 The script uses `crane copy` and prints the destination digest for
@@ -220,9 +235,10 @@ pre-baked CSI snapshots), skip the Job entirely:
 # the `ollama` binary in PATH (any image based on ollama/ollama works).
 # The helper script locates the actual `*.Modelfile` filename inside
 # the pulled artefact (the push side preserves the operator-supplied
-# basename) and synthesises one if the artefact has none, so this
-# does not break when the source filename was, say,
-# `muse-glimmer-1.5-30b.Modelfile`.
+# basename), so this does not break when the source filename was,
+# say, `muse-glimmer-1.5-30b.Modelfile`. It refuses an artefact with
+# no Modelfile layer: a synthesised FROM-only Modelfile would drop
+# Glimmer's RENDERER/PARSER and break tool calling silently.
 scripts/air-gap/oras-pull-model.sh \
   registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
   muse-glimmer-1.5:30b
@@ -268,7 +284,7 @@ bridge:
 ollama:
   image:
     repository: registry.internal.example/opencost-ai/ollama
-    tag: "0.40.25-rc0"
+    tag: "0.40.25"
     digest: sha256:...
   persistence:
     storageClassName: "internal-block"    # explicit, not default
@@ -460,10 +476,10 @@ Cross-reference with `docs/architecture.md` §10:
   config rendered by the chart already uses this, no air-gap-specific
   change.
 - Decision 7: **Default model is `muse-glimmer-1.5:30b`** on
-  `ollama` 0.40.25-rc0. The VRAM floor (roughly 20 GB+, estimate)
+  `ollama` 0.40.25. The VRAM floor (roughly 20 GB+, estimate)
   determines node sizing on the cluster side and Helm
-  `ollama.resources.limits` values. The weights licence is an open
-  question that blocks release.
+  `ollama.resources.limits` values. The weights licence and the
+  bridge version are open questions that block release.
 
 If this document and `docs/architecture.md` disagree, the architecture
 doc wins and this one needs a fix in the same PR that makes them

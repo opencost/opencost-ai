@@ -154,10 +154,13 @@ smaller Glimmer size.
   and node placement for your cluster under `ollama.resources`,
   `ollama.nodeSelector` and `ollama.tolerations`; the chart does not
   assume a GPU vendor.
-- **Ollama version:** Glimmer 1.5 needs `ollama/ollama` ≥ 0.40.25.
-  Only the `0.40.25-rc0` release candidate exists today, so the chart
-  pins it. Do not run an older image: 0.40.24 and earlier lack the
-  `glimmer-1.5` renderer.
+- **Ollama version:** Glimmer 1.5 needs `ollama/ollama` ≥ 0.40.25,
+  which the chart pins. Do not run an older image: 0.40.24 and earlier
+  lack the `glimmer-1.5` renderer.
+- **Bridge:** the pinned `ollama-mcp-bridge` `v0.2.0` cannot complete
+  a Glimmer 1.5 tool call (it sends tool results in a field Ollama
+  ignores). Until the bridge is upgraded, this default is not usable
+  end to end; see `docs/architecture.md` §10 decision 7.
 - **Licence:** Apache 2.0 plus the Muse Glimmer Usage Policy, an
   acceptable-use policy that prohibits, among other things, military/
   ITAR applications and operation of critical infrastructure — not
@@ -178,6 +181,32 @@ helm upgrade --install opencost-ai ./deploy/helm/opencost-ai \
 
 Models other than Glimmer 1.5 are not tested by this project.
 
+## Upgrading
+
+### Release created with the earlier 20Gi model PVC
+
+`ollama.persistence.size` (now `40Gi`) is part of the Ollama
+StatefulSet's `volumeClaimTemplates`. Kubernetes does not let you
+change that in place, so the API server rejects `helm upgrade` for a
+release created with the old `20Gi` default. Choose one of these:
+
+- **Keep the old size.** Add `--set ollama.persistence.size=20Gi` to
+  the upgrade. Glimmer 1.5 fits (~18 GiB after a connected pull,
+  ~15 GiB air-gapped), but there is little headroom for a re-pull.
+- **Grow the volume.** This needs a StorageClass with
+  `allowVolumeExpansion: true`:
+
+  ```sh
+  kubectl -n opencost-ai get pvc,statefulset -l app.kubernetes.io/component=ollama
+  kubectl -n opencost-ai patch pvc <pvc-name> \
+    -p '{"spec":{"resources":{"requests":{"storage":"40Gi"}}}}'
+  # Remove the StatefulSet object but keep its pod and PVC, so Helm
+  # can recreate it from the new template.
+  kubectl -n opencost-ai delete statefulset <statefulset-name> --cascade=orphan
+  helm upgrade opencost-ai ./deploy/helm/opencost-ai \
+    --namespace opencost-ai --reuse-values
+  ```
+
 ## Values reference
 
 See `values.yaml` for the full schema. Every knob carries an inline
@@ -194,7 +223,7 @@ comment describing its effect.
 | `gateway.config.metricsClusterAccessible`    | `false`                               | Required if `serviceMonitor.enabled` is true; otherwise `/metrics` stays loopback-only regardless of NetworkPolicy |
 | `networkPolicy.metricsIngress.allowedFrom`   | `[{podSelector: {}}]` (same-namespace)| Who may scrape the unauthenticated `/metrics` listener                 |
 | `bridge.opencostMcp.host` / `port`           | `opencost.opencost.svc…` / `8081`     | In-cluster address of the OpenCost MCP server                          |
-| `ollama.image.tag`                           | `0.40.25-rc0`                         | **Release candidate** — first Ollama with Glimmer 1.5 support          |
+| `ollama.image.tag`                           | `0.40.25`                             | First Ollama release with Glimmer 1.5 support                          |
 | `ollama.resources.limits.memory`             | `24Gi`                                | Host memory to stage the 30B weights; estimate, not yet measured       |
 | `ollama.persistence.size`                    | `40Gi`                                | PVC size; scale with the model count and size                          |
 | `ollama.persistence.storageClassName`        | `""`                                  | Cluster default SC when empty; set explicitly on air-gap clusters      |

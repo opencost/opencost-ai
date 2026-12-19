@@ -60,6 +60,9 @@ FROM inside template must survive
 SYSTEM Say "hi to the user
 RENDERER glimmer-1.5
 PARSER glimmer
+CAPABILITY completion
+CAPABILITY vision
+CAPABILITY tools
 PARAMETER stop "<|eot|>"
 PARAMETER temperature 1
 LICENSE "Apache License 2.0
@@ -104,6 +107,13 @@ else
 fi
 if ! grep -q "^DRAFT ${work}" "${mf}" && ! grep -q "${work}/models/blobs" "${mf}"; then pass "no staging-host paths in Modelfile"; else fail "no staging-host paths in Modelfile"; fi
 if grep -q 'dropping DRAFT' "${work}/stderr" && grep -q 'dropping FROM' "${work}/stderr"; then pass "dropped directives are reported"; else fail "dropped directives are reported"; fi
+# The projector is not staged, so the model must not advertise vision.
+if ! grep -qx 'CAPABILITY vision' "${mf}" && grep -qx 'CAPABILITY tools' "${mf}" \
+  && grep -q 'dropping CAPABILITY vision' "${work}/stderr"; then
+  pass "CAPABILITY vision dropped with the projector, others kept"
+else
+  fail "CAPABILITY vision dropped with the projector, others kept"
+fi
 
 # --- failure paths --------------------------------------------------------
 check_fail() {
@@ -111,7 +121,8 @@ check_fail() {
   local o="${work}/stage/f.gguf"
   rm -f "${work}/stage/f.gguf" "${work}/stage/f.Modelfile"
   if STUB_SHOW="${show}" run "${want}" muse-glimmer-1.5:30b "${o}" \
-    && [[ ! -e "${o}" && ! -e "${work}/stage/f.Modelfile" ]]; then
+    && [[ ! -e "${o}" && ! -e "${work}/stage/f.Modelfile" ]] \
+    && [[ -z "$(find "${work}/stage" -name '*.tmp.*' -print)" ]]; then
     pass "${name} (exit ${want}, nothing staged)"
   else
     fail "${name} (want exit ${want}, nothing staged): $(cat "${work}/stderr")"
@@ -128,10 +139,43 @@ check_fail "blob outside the store rejected" 7 "${work}/show-outside"
 write_show "${work}/models/blobs/../../elsewhere/sha256-${hex}" "${work}/show-escape"
 check_fail "path escaping the store rejected" 7 "${work}/show-escape"
 
+# A symlinked blob could point anywhere; the directory containment
+# check alone would not notice.
+ln -s "${work}/elsewhere/sha256-${hex}" "${work}/models/blobs/sha256-$(printf 'e%.0s' {1..64})"
+write_show "${work}/models/blobs/sha256-$(printf 'e%.0s' {1..64})" "${work}/show-symlink"
+check_fail "symlinked blob rejected" 7 "${work}/show-symlink"
+
+# store_blob <content>: writes a correctly named blob, prints its path.
+store_blob() {
+  local f="${work}/content.tmp" h
+  printf '%s' "$1" > "${f}"
+  h="$(sha256sum "${f}" | awk '{print $1}')"
+  mv "${f}" "${work}/models/blobs/sha256-${h}"
+  printf '%s\n' "${work}/models/blobs/sha256-${h}"
+}
+
+write_show "$(store_blob 'PK safetensors, not gguf')" "${work}/show-magic"
+check_fail "non-GGUF blob rejected (magic)" 7 "${work}/show-magic"
+
+write_show "$(store_blob 'GGUF header split.count shard 1 of 2')" "${work}/show-split"
+check_fail "split GGUF shard rejected" 11 "${work}/show-split"
+
 bad="$(printf 'd%.0s' {1..64})"
 cp "${work}/weights" "${work}/models/blobs/sha256-${bad}"
 write_show "${work}/models/blobs/sha256-${bad}" "${work}/show-mismatch"
 check_fail "checksum mismatch rejected" 9 "${work}/show-mismatch"
+
+# A failed run must not clobber a previously staged pair: outputs are
+# written to temp files and renamed into place only on success.
+printf 'previous good gguf\n' > "${work}/stage/keep.gguf"
+printf 'previous good modelfile\n' > "${work}/stage/keep.Modelfile"
+if STUB_SHOW="${work}/show-mismatch" run 9 muse-glimmer-1.5:30b "${work}/stage/keep.gguf" \
+  && grep -qx 'previous good gguf' "${work}/stage/keep.gguf" \
+  && grep -qx 'previous good modelfile' "${work}/stage/keep.Modelfile"; then
+  pass "failed run leaves existing outputs untouched"
+else
+  fail "failed run leaves existing outputs untouched"
+fi
 
 write_show "${blob}" "${work}/show-unterminated"
 printf 'LICENSE """never closed\n' >> "${work}/show-unterminated"

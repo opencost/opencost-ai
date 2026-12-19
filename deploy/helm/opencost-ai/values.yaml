@@ -266,11 +266,10 @@ ollama:
 
   image:
     repository: ollama/ollama
-    # Release candidate: 0.40.25-rc0 is the first Ollama build with the
-    # glimmer-1.5 renderer (0.40.24 stable serves Glimmer 1.0 only).
-    # Move to 0.40.25 once it ships stable; do not cut an opencost-ai
-    # release while this pins an RC (docs/architecture.md §10).
-    tag: "0.40.25-rc0"
+    # 0.40.25 is the first Ollama release with the glimmer-1.5
+    # renderer the default model needs (0.40.24 serves Glimmer 1.0
+    # only). docs/architecture.md §10 decision 7.
+    tag: "0.40.25"
     pullPolicy: IfNotPresent
     digest: ""
 
@@ -284,6 +283,13 @@ ollama:
   # vision projector + 1.9 GB draft model); the air-gap artefact is the
   # GGUF only. 40Gi leaves headroom for one re-pull. Override for
   # multi-model deployments.
+  #
+  # Existing releases: this lands in the StatefulSet's
+  # volumeClaimTemplates, which Kubernetes treats as immutable, so a
+  # `helm upgrade` of a release created with the earlier 20Gi default
+  # fails until you either keep the old size
+  # (`--set ollama.persistence.size=20Gi`; ~18 GiB of Glimmer fits) or
+  # grow the PVC yourself (chart README, "Upgrading").
   persistence:
     enabled: true
     # storageClassName "" uses the cluster default; air-gap clusters

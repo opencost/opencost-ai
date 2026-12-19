@@ -112,11 +112,12 @@ type ChatStreamChunk struct {
 	// tool-call metadata emitted during this frame.
 	Message Message `json:"message"`
 
-	// Thinking is Ollama's reasoning-model extension (deepseek-r1,
-	// muse-glimmer, granite, etc.) that emits private chain-of-thought
-	// between rounds. When present it is semantically distinct from
-	// Message.Content and the gateway surfaces it as a `thinking` SSE
-	// event.
+	// Thinking is the top-level reasoning field Ollama uses on
+	// /api/generate frames. On /api/chat (what the bridge proxies) the
+	// reasoning text arrives in Message.Thinking instead; the gateway
+	// reads that first and falls back to this field. Either way it is
+	// semantically distinct from Message.Content and is surfaced as a
+	// `thinking` SSE event.
 	Thinking string `json:"thinking,omitempty"`
 
 	// Done is true on the final frame of a stream. The final frame

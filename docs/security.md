@@ -393,18 +393,27 @@ not ambiguous.
 - `export-gguf.sh` takes the GGUF blob path from the first `FROM` of
   `ollama show --modelfile` (Ollama >= 0.40 stores manifests under
   `manifests-v2/` and as manifest lists, which the script no longer
-  parses). The path is only used if its basename is
-  `sha256-<64 hex>` and its symlink-resolved parent is the store's
-  `blobs/` directory, and the copy is then checked against that
-  digest — so a tampered `ollama show` cannot make the script copy an
-  arbitrary file. `test/airgap/export-gguf-test.sh` covers the escape,
-  outside-store, MLX-variant and checksum-mismatch cases in CI.
+  parses). The path is only used if it names a regular file — not a
+  symlink, whose target the directory check would not see — with a
+  `sha256-<64 hex>` basename, a parent that resolves to the store's
+  `blobs/` directory, the `GGUF` magic, and no `split.count` header
+  key (a split model's other shards are invisible to `ollama show`).
+  The copy goes to a temp file, is checked against that digest, and
+  is renamed into place only if every check passes. So neither a
+  tampered `ollama show` nor a symlink planted in the store can make
+  the script stage an arbitrary file, and a failed run never leaves a
+  partial GGUF where `oras-push-model.sh` would pick it up.
+  `test/airgap/export-gguf-test.sh` covers the escape, outside-store,
+  symlink, bad-magic, split-shard, MLX-variant and checksum-mismatch
+  cases.
 - The staged Modelfile is derived from the staging host's
   `ollama show --modelfile` (needed so Glimmer's RENDERER/PARSER
   survive). `export-gguf.sh` rewrites the only file-reference
   directives it carries — the first `FROM` becomes the staged GGUF's
   basename; later `FROM` (projectors), `DRAFT` and `ADAPTER` lines are
   dropped — so the artefact never references a staging-host path.
+  `CAPABILITY vision` is dropped with the projector, so the staged
+  model does not advertise input it cannot serve.
   Multi-line values (TEMPLATE, LICENSE) pass through verbatim; the
   parser tracks Ollama's quoting so text inside them is never treated
   as a directive. The pull side still runs `ollama create` on the
@@ -474,16 +483,14 @@ not ambiguous.
   decision 7 quotes the relevant clauses and tracks it. An operator
   overriding to another model takes responsibility for that
   licence fit.
-- **Pre-release inference runtime.** Glimmer 1.5 needs Ollama
-  ≥ 0.40.25, and only `0.40.25-rc0` exists, so the chart pins a
-  release candidate. RC builds get less soak time and may receive
-  fixes without a CVE trail. Mitigations: digest-pin the mirrored
-  image (§6), and no opencost-ai release is cut while the chart pins
-  an RC (architecture §10 decision 7).
+- **Newly released inference runtime.** Glimmer 1.5 needs Ollama
+  ≥ 0.40.25, so the chart pins a release tagged on 2026-12-18, the
+  day before this default was adopted. It has had little soak time.
+  Mitigation: digest-pin the mirrored image (§6).
 - **Reasoning-trace exposure (thinking mode).** The default model
-  emits a chain-of-thought before its answer — Glimmer 1.5 at high
-  effort by default, because the gateway does not set `think` (see
-  architecture §6.3) — which the gateway forwards verbatim as a `thinking` SSE event
+  emits a chain-of-thought before its answer — Glimmer 1.5 at its
+  maximum (`xhigh`) effort by default, because the gateway does not
+  set `think` (see architecture §6.3) — which the gateway forwards verbatim as a `thinking` SSE event
   (`internal/server/stream.go`). This is not logged to the audit
   trail (`audit.Event` has no `Thinking` field, unconditionally,
   regardless of `OPENCOST_AI_AUDIT_LOG_QUERY`) and it is only ever
