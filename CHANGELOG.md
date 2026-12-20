@@ -27,7 +27,9 @@ gateway release that ships them, referencing the prompt version tag.
   `persistence.size` is in the StatefulSet's immutable
   `volumeClaimTemplates`: upgrading a release created with 20Gi needs
   `--set ollama.persistence.size=20Gi` or a manual PVC expansion
-  (chart README, "Upgrading").
+  (chart README, "Upgrading"). The README's upgrade examples now use
+  `--reset-then-reuse-values`: `--reuse-values` also carries over the
+  previous chart's defaults (old Ollama image, old PVC size).
 - `scripts/air-gap/export-gguf.sh` now derives the staged Modelfile
   from `ollama show --modelfile` instead of the manifest's (usually
   absent) Modelfile layer, so `RENDERER`/`PARSER`, `PARAMETER` and
@@ -43,13 +45,22 @@ gateway release that ships them, referencing the prompt version tag.
   with the projector; outputs are staged to temp files and renamed
   into place only after every check passes, so a failed or
   interrupted run never leaves a truncated GGUF or replaces a good
-  one; `jq` is no longer required. New offline test:
-  `test/airgap/export-gguf-test.sh`, run in the `airgap-e2e`
-  workflow.
+  one, and the old Modelfile is removed first so an interruption
+  between the two renames cannot pair new weights with an old
+  Modelfile; quoted multi-line values close only where Ollama's own
+  parser closes them (end of line), so a mid-line `"""` in a template
+  no longer drops the lines after it; `jq` is no longer required. New
+  offline test: `test/airgap/export-gguf-test.sh`, run in the
+  `airgap-e2e` workflow.
 - `oras-pull-model.sh` now refuses an artefact with no Modelfile
   layer instead of synthesising a FROM-only one, which would drop
   RENDERER/PARSER and silently break Glimmer's tool calling.
-  `OPENCOST_AI_ALLOW_BARE_MODELFILE=1` restores the old fallback.
+  `OPENCOST_AI_ALLOW_BARE_MODELFILE=1` restores the old fallback. It
+  also refuses a caller-supplied workdir that already holds `*.gguf` /
+  `*.Modelfile` files (a leftover could be registered instead of the
+  pulled layers) and an artefact with more than one of either. New
+  offline test: `test/airgap/oras-pull-model-test.sh`, run in the
+  `airgap-e2e` workflow.
 
 ### Fixed
 

@@ -175,9 +175,14 @@ and override the default:
 ```sh
 helm upgrade --install opencost-ai ./deploy/helm/opencost-ai \
   --namespace opencost-ai \
-  --reuse-values \
+  --reset-then-reuse-values \
   --set gateway.config.defaultModel=<ollama-tag>
 ```
+
+Use `--reset-then-reuse-values` (Helm ≥ 3.14), not `--reuse-values`,
+whenever the chart itself may have changed since the last install:
+`--reuse-values` also carries over the *previous chart's defaults*,
+so an upgrade would keep, for example, an old Ollama image tag.
 
 Models other than Glimmer 1.5 are not tested by this project.
 
@@ -190,9 +195,18 @@ StatefulSet's `volumeClaimTemplates`. Kubernetes does not let you
 change that in place, so the API server rejects `helm upgrade` for a
 release created with the old `20Gi` default. Choose one of these:
 
-- **Keep the old size.** Add `--set ollama.persistence.size=20Gi` to
-  the upgrade. Glimmer 1.5 fits (~18 GiB after a connected pull,
-  ~15 GiB air-gapped), but there is little headroom for a re-pull.
+- **Keep the old size.** Upgrade with
+  `--reset-then-reuse-values --set ollama.persistence.size=20Gi`.
+  Glimmer 1.5 alone fits (~18 GiB after a connected pull, ~15 GiB
+  air-gapped), but not beside the previous default: `granite4.2:8b`
+  takes another ~5 GiB. Check free space first, and remove models you
+  no longer need, unless you want to keep Granite for rollback, in
+  which case grow the volume instead:
+
+  ```sh
+  kubectl -n opencost-ai exec <ollama-pod> -- df -h /var/lib/ollama
+  kubectl -n opencost-ai exec <ollama-pod> -- ollama rm granite4.2:8b
+  ```
 - **Grow the volume.** This needs a StorageClass with
   `allowVolumeExpansion: true`:
 
@@ -204,8 +218,14 @@ release created with the old `20Gi` default. Choose one of these:
   # can recreate it from the new template.
   kubectl -n opencost-ai delete statefulset <statefulset-name> --cascade=orphan
   helm upgrade opencost-ai ./deploy/helm/opencost-ai \
-    --namespace opencost-ai --reuse-values
+    --namespace opencost-ai --reset-then-reuse-values
   ```
+
+Either way, `--reset-then-reuse-values` takes the new chart defaults
+and keeps your own overrides. If you had pinned the old model, PVC
+size or Ollama image explicitly (`gateway.config.defaultModel`,
+`ollama.persistence.size`, `ollama.image.tag`), update or drop those
+overrides too: Glimmer needs Ollama ≥ 0.40.25.
 
 ## Values reference
 

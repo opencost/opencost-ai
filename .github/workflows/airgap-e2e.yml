@@ -92,6 +92,9 @@ jobs:
       - name: Test export-gguf.sh
         run: bash test/airgap/export-gguf-test.sh
 
+      - name: Test oras-pull-model.sh
+        run: bash test/airgap/oras-pull-model-test.sh
+
       # Supply-chain note: every binary fetched below is verified
       # against the SHA256 published alongside the release. The check
       # relies on the release CDN serving a truthful checksum file,

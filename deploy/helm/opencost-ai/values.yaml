@@ -288,8 +288,9 @@ ollama:
   # volumeClaimTemplates, which Kubernetes treats as immutable, so a
   # `helm upgrade` of a release created with the earlier 20Gi default
   # fails until you either keep the old size
-  # (`--set ollama.persistence.size=20Gi`; ~18 GiB of Glimmer fits) or
-  # grow the PVC yourself (chart README, "Upgrading").
+  # (`--set ollama.persistence.size=20Gi`; Glimmer alone fits in ~18
+  # GiB, but not beside granite4.2:8b, so free space first) or grow
+  # the PVC yourself (chart README, "Upgrading").
   persistence:
     enabled: true
     # storageClassName "" uses the cluster default; air-gap clusters

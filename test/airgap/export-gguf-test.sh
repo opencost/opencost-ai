@@ -55,6 +55,8 @@ FROM ${from}
 DRAFT ${work}/models/blobs/sha256-$(printf 'c%.0s' {1..64})
 FROM ${work}/models/blobs/sha256-$(printf 'a%.0s' {1..64})
 TEMPLATE """{{ .Prompt }} "quoted"
+code: """docstring""" mid-line delimiter must not close
+# hash line inside template must survive
 FROM inside template must survive
 """
 SYSTEM Say "hi to the user
@@ -104,6 +106,14 @@ if grep -qx 'FROM line inside licence must survive' "${mf}" && grep -qx 'DRAFT l
   pass "quoted multi-line values pass through verbatim"
 else
   fail "quoted multi-line values pass through verbatim"
+fi
+# Ollama closes """ only at the end of a line (parser.go unquote), so a
+# mid-line """ must keep the value open and the lines after it intact.
+if grep -qx '# hash line inside template must survive' "${mf}" \
+  && grep -qx 'code: """docstring""" mid-line delimiter must not close' "${mf}"; then
+  pass "mid-line delimiter does not close a quoted value"
+else
+  fail "mid-line delimiter does not close a quoted value"
 fi
 if ! grep -q "^DRAFT ${work}" "${mf}" && ! grep -q "${work}/models/blobs" "${mf}"; then pass "no staging-host paths in Modelfile"; else fail "no staging-host paths in Modelfile"; fi
 if grep -q 'dropping DRAFT' "${work}/stderr" && grep -q 'dropping FROM' "${work}/stderr"; then pass "dropped directives are reported"; else fail "dropped directives are reported"; fi

@@ -238,7 +238,9 @@ pre-baked CSI snapshots), skip the Job entirely:
 # basename), so this does not break when the source filename was,
 # say, `muse-glimmer-1.5-30b.Modelfile`. It refuses an artefact with
 # no Modelfile layer: a synthesised FROM-only Modelfile would drop
-# Glimmer's RENDERER/PARSER and break tool calling silently.
+# Glimmer's RENDERER/PARSER and break tool calling silently. If you
+# pass a workdir (third argument), it must be empty of *.gguf and
+# *.Modelfile files.
 scripts/air-gap/oras-pull-model.sh \
   registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
   muse-glimmer-1.5:30b

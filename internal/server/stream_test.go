@@ -30,6 +30,27 @@ func newStreamingServer(
 	perMin int,
 ) (*httptest.Server, *bytes.Buffer, *metrics.Registry) {
 	t.Helper()
+	lines := make([]string, 0, len(chunks))
+	for _, c := range chunks {
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatalf("encode chunk: %v", err)
+		}
+		lines = append(lines, string(b))
+	}
+	return newStreamingServerLines(t, lines, perMin)
+}
+
+// newStreamingServerLines is newStreamingServer with the bridge's
+// NDJSON frames given verbatim. Use it when a test must pin Ollama's
+// wire format: chunks marshalled from the gateway's own types would
+// still round-trip if a JSON tag drifted from what Ollama sends.
+func newStreamingServerLines(
+	t *testing.T,
+	lines []string,
+	perMin int,
+) (*httptest.Server, *bytes.Buffer, *metrics.Registry) {
+	t.Helper()
 
 	bridgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/chat" {
@@ -38,10 +59,9 @@ func newStreamingServer(
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.WriteHeader(http.StatusOK)
-		enc := json.NewEncoder(w)
-		for _, c := range chunks {
-			if err := enc.Encode(c); err != nil {
-				t.Fatalf("encode chunk: %v", err)
+		for _, l := range lines {
+			if _, err := io.WriteString(w, l+"\n"); err != nil {
+				return
 			}
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
@@ -260,41 +280,40 @@ func TestAsk_Streaming_HappyPath(t *testing.T) {
 }
 
 // TestAsk_Streaming_ThinkingShapes pins where reasoning text is read
-// from. Ollama's /api/chat (what the bridge proxies) nests it under
-// message.thinking; the top-level field is the /api/generate shape and
-// is only a fallback. A regression here silently drops every thinking
-// event for chat-template reasoning models such as muse-glimmer.
+// from, using literal NDJSON in Ollama's wire format so the JSON keys
+// themselves are under test. Ollama's /api/chat (what the bridge
+// proxies) nests it under message.thinking (api.Message.Thinking);
+// the top-level key is the /api/generate shape and is only a fallback.
+// A regression here silently drops every thinking event for
+// chat-template reasoning models such as muse-glimmer.
 func TestAsk_Streaming_ThinkingShapes(t *testing.T) {
 	t.Parallel()
-	done := bridge.ChatStreamChunk{Message: bridge.Message{Role: "assistant"}, Done: true, DoneReason: "stop"}
+	const done = `{"model":"m","created_at":"2026-12-20T00:00:00Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":1,"eval_count":1}`
 	cases := []struct {
 		name  string
-		chunk bridge.ChatStreamChunk
+		frame string
 		want  string
 	}{
 		{
 			name:  "nested message.thinking (api/chat shape)",
-			chunk: bridge.ChatStreamChunk{Message: bridge.Message{Role: "assistant", Thinking: "nested"}},
+			frame: `{"model":"m","created_at":"2026-12-20T00:00:00Z","message":{"role":"assistant","content":"","thinking":"nested"},"done":false}`,
 			want:  "nested",
 		},
 		{
-			name:  "top-level thinking fallback",
-			chunk: bridge.ChatStreamChunk{Message: bridge.Message{Role: "assistant"}, Thinking: "top"},
+			name:  "top-level thinking fallback (api/generate shape)",
+			frame: `{"model":"m","created_at":"2026-12-20T00:00:00Z","message":{"role":"assistant","content":""},"thinking":"top","done":false}`,
 			want:  "top",
 		},
 		{
-			name: "nested wins over top-level",
-			chunk: bridge.ChatStreamChunk{
-				Message:  bridge.Message{Role: "assistant", Thinking: "nested"},
-				Thinking: "top",
-			},
-			want: "nested",
+			name:  "nested wins over top-level",
+			frame: `{"model":"m","message":{"role":"assistant","content":"","thinking":"nested"},"thinking":"top","done":false}`,
+			want:  "nested",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			gw, _, _ := newStreamingServer(t, []bridge.ChatStreamChunk{tc.chunk, done}, 0)
+			gw, _, _ := newStreamingServerLines(t, []string{tc.frame, done}, 0)
 			req, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/ask",
 				strings.NewReader(`{"query":"why?","stream":true}`))
 			if err != nil {
