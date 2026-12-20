@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 echo "oras pull" >> "${STUB_LOG}"
-cp "${STUB_ORAS_SRC}"/* "${out}/"
+cp -R "${STUB_ORAS_SRC}"/. "${out}/"
 STUB
 
 cat > "${work}/bin/ollama" <<'STUB'
@@ -56,6 +56,7 @@ artefact() {
   shift
   mkdir -p "${dir}"
   for f in "$@"; do
+    mkdir -p "$(dirname "${dir}/${f}")"
     case "${f}" in
       *.Modelfile) printf 'FROM ./m.gguf\nRENDERER glimmer-1.5\nPARSER glimmer\n' > "${dir}/${f}" ;;
       *) printf 'GGUF stub\n' > "${dir}/${f}" ;;
@@ -116,14 +117,31 @@ else
   fail "artefact with two GGUFs is refused (exit 7)"
 fi
 
-# A reused workdir with a leftover Modelfile must not let a GGUF-only
-# artefact through, and must be refused before anything is pulled.
-mkdir -p "${work}/reused"
-printf 'FROM ./old.gguf\n' > "${work}/reused/old.Modelfile"
-if run 6 "${src_bare}" "${work}/reused" && ! grep -q 'oras pull' "${work}/log"; then
-  pass "workdir with leftover model files is refused (exit 6) before pulling"
+# ORAS recreates nested layer paths; a model file below the top level
+# means the artefact is not what oras-push-model.sh produces.
+if run 7 "$(artefact nested m.gguf m.Modelfile sub/extra.gguf)" && ! grep -q '^create' "${work}/log"; then
+  pass "artefact with a nested model file is refused (exit 7)"
 else
-  fail "workdir with leftover model files is refused (exit 6) before pulling"
+  fail "artefact with a nested model file is refused (exit 7)"
+fi
+
+# Names are counted NUL-terminated: a newline in the one GGUF's name
+# must not read as two files.
+if run 0 "$(artefact newline $'m\nx.gguf' m.Modelfile)" && grep -q '^create' "${work}/log"; then
+  pass "a single GGUF with a newline in its name is accepted"
+else
+  fail "a single GGUF with a newline in its name is accepted: $(cat "${work}/stderr")"
+fi
+
+# A reused workdir with a leftover Modelfile (here nested, which a
+# top-level check would miss) must not let a GGUF-only artefact
+# through, and must be refused before anything is pulled.
+mkdir -p "${work}/reused/old"
+printf 'FROM ./old.gguf\n' > "${work}/reused/old/old.Modelfile"
+if run 6 "${src_bare}" "${work}/reused" && ! grep -q 'oras pull' "${work}/log"; then
+  pass "non-empty workdir is refused (exit 6) before pulling"
+else
+  fail "non-empty workdir is refused (exit 6) before pulling"
 fi
 
 mkdir -p "${work}/fresh"

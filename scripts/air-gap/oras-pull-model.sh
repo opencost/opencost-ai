@@ -16,8 +16,8 @@
 #
 # The script is idempotent: if the tag is already registered with a
 # matching blob, `ollama create` is a no-op on the PVC. A <workdir> you
-# pass must not already hold *.gguf / *.Modelfile files (exit 6); omit
-# it to get a fresh temporary directory that is removed afterwards.
+# pass must be empty or absent (exit 6); omit it to get a fresh
+# temporary directory that is removed afterwards.
 #
 # Environment:
 #   ORAS_PLAIN_HTTP=1                  pull over plain HTTP (test registries)
@@ -67,13 +67,13 @@ if [[ "${ORAS_PLAIN_HTTP:-0}" == "1" ]]; then
 fi
 
 mkdir -p "${workdir}"
-# A caller-supplied workdir may be reused between runs. The lookup
-# below takes whatever *.gguf / *.Modelfile sits at its top level, so a
-# leftover from an earlier pull could be registered instead of this
-# artefact's layers, and a stale Modelfile would let a GGUF-only
-# artefact past the Modelfile check. Refuse rather than guess.
-if [[ -n "$(find "${workdir}" -maxdepth 1 \( -name '*.gguf' -o -name '*.Modelfile' \) -print -quit)" ]]; then
-  echo "workdir ${workdir} already contains *.gguf or *.Modelfile files" >&2
+# A caller-supplied workdir may be reused between runs. Everything in
+# it after the pull must come from this artefact: a leftover GGUF or
+# Modelfile could be registered instead of the pulled layers, and a
+# stale Modelfile would let a GGUF-only artefact past the Modelfile
+# check. Require it to be empty rather than guess what is stale.
+if [[ -n "$(find "${workdir}" -mindepth 1 -print -quit)" ]]; then
+  echo "workdir ${workdir} is not empty" >&2
   echo "use an empty directory (or omit the workdir argument)" >&2
   exit 6
 fi
@@ -86,12 +86,23 @@ fi
 # pick the wrong file.
 oras pull "${oras_flags[@]}" --output "${workdir}" "${ref}"
 
-# Exactly one of each: with two candidates, find's order would decide
-# which weights or which Modelfile get registered.
-gguf_count="$(find "${workdir}" -maxdepth 1 -name '*.gguf' | wc -l)"
-modelfile_count="$(find "${workdir}" -maxdepth 1 -name '*.Modelfile' | wc -l)"
+# Exactly one of each, at the top level: with two candidates, find's
+# order would decide which weights or which Modelfile get registered,
+# and ORAS recreates nested layer paths, so a model file in a
+# subdirectory means the artefact is not what oras-push-model.sh
+# produces. Count NUL-terminated names so a newline in a filename
+# cannot inflate the count.
+count_top() {
+  find "${workdir}" -maxdepth 1 -name "$1" -print0 | tr -cd '\0' | wc -c
+}
+gguf_count="$(count_top '*.gguf')"
+modelfile_count="$(count_top '*.Modelfile')"
 if [[ "${gguf_count}" -gt 1 || "${modelfile_count}" -gt 1 ]]; then
   echo "${ref} carries ${gguf_count} *.gguf and ${modelfile_count} *.Modelfile layers; expected one of each" >&2
+  exit 7
+fi
+if [[ -n "$(find "${workdir}" -mindepth 2 \( -name '*.gguf' -o -name '*.Modelfile' \) -print -quit)" ]]; then
+  echo "${ref} carries *.gguf or *.Modelfile layers in subdirectories; expected top-level files only" >&2
   exit 7
 fi
 gguf="$(find "${workdir}" -maxdepth 1 -name '*.gguf' -print -quit)"

@@ -188,44 +188,80 @@ Models other than Glimmer 1.5 are not tested by this project.
 
 ## Upgrading
 
-### Release created with the earlier 20Gi model PVC
+### From a release that defaulted to Granite
 
-`ollama.persistence.size` (now `40Gi`) is part of the Ollama
-StatefulSet's `volumeClaimTemplates`. Kubernetes does not let you
-change that in place, so the API server rejects `helm upgrade` for a
-release created with the old `20Gi` default. Choose one of these:
+The chart never pulls models, and the Ollama it ran before (0.30.8)
+cannot load Glimmer 1.5, which needs ≥ 0.40.25. Upgrading straight to
+the new defaults would point the gateway at a model that is not on the
+volume yet. Upgrade in three steps instead:
 
-- **Keep the old size.** Upgrade with
-  `--reset-then-reuse-values --set ollama.persistence.size=20Gi`.
-  Glimmer 1.5 alone fits (~18 GiB after a connected pull, ~15 GiB
-  air-gapped), but not beside the previous default: `granite4.2:8b`
-  takes another ~5 GiB. Check free space first, and remove models you
-  no longer need, unless you want to keep Granite for rollback, in
-  which case grow the volume instead:
+1. **Upgrade the chart, keeping your current model as the default**
+   (`granite4.2:8b` unless you overrode it). Add the volume option for
+   your case first; see [Model volume size](#model-volume-size).
+
+   ```sh
+   helm upgrade opencost-ai ./deploy/helm/opencost-ai \
+     --namespace opencost-ai --reset-then-reuse-values \
+     --set gateway.config.defaultModel=granite4.2:8b
+   ```
+
+   Check that `/v1/ask` still answers ([Verify the install](#verify-the-install))
+   before going on.
+2. **Put Glimmer on the volume.** On a connected cluster:
+
+   ```sh
+   kubectl -n opencost-ai exec <ollama-pod> -- ollama pull muse-glimmer-1.5:30b
+   kubectl -n opencost-ai exec <ollama-pod> -- ollama list
+   ```
+
+   Air-gapped clusters follow `docs/air-gap-install.md` Step 3. Either
+   way, continue only once `ollama list` shows `muse-glimmer-1.5:30b`.
+3. **Switch the default:**
+
+   ```sh
+   helm upgrade opencost-ai ./deploy/helm/opencost-ai \
+     --namespace opencost-ai --reset-then-reuse-values \
+     --set gateway.config.defaultModel=muse-glimmer-1.5:30b
+   ```
+
+   Remove Granite afterwards (`ollama rm granite4.2:8b`) unless you
+   want it for rollback.
+
+`--reset-then-reuse-values` takes the new chart defaults and keeps
+your own overrides. If you had pinned the PVC size or Ollama image
+explicitly (`ollama.persistence.size`, `ollama.image.tag`), update or
+drop those overrides too: Glimmer needs Ollama ≥ 0.40.25.
+
+### Model volume size
+
+`ollama.persistence.size` (now `40Gi`, previously `20Gi`) is part of
+the Ollama StatefulSet's `volumeClaimTemplates`. Kubernetes does not
+let you change that in place, so the API server rejects step 1 for a
+release created with `20Gi`. Choose one of these:
+
+- **Keep the old size.** Add `--set ollama.persistence.size=20Gi` to
+  step 1. Glimmer 1.5 alone fits (~18 GiB after a connected pull,
+  ~15 GiB air-gapped), but not beside `granite4.2:8b` (~5 GiB more).
+  You have to remove Granite before step 2, so default requests fail
+  from then until step 3 completes. Check free space first:
 
   ```sh
   kubectl -n opencost-ai exec <ollama-pod> -- df -h /var/lib/ollama
   kubectl -n opencost-ai exec <ollama-pod> -- ollama rm granite4.2:8b
   ```
-- **Grow the volume.** This needs a StorageClass with
-  `allowVolumeExpansion: true`:
+- **Grow the volume** to avoid that gap and keep Granite for
+  rollback. This needs a StorageClass with
+  `allowVolumeExpansion: true`. Do it before step 1, then run step 1
+  as written:
 
   ```sh
   kubectl -n opencost-ai get pvc,statefulset -l app.kubernetes.io/component=ollama
   kubectl -n opencost-ai patch pvc <pvc-name> \
     -p '{"spec":{"resources":{"requests":{"storage":"40Gi"}}}}'
   # Remove the StatefulSet object but keep its pod and PVC, so Helm
-  # can recreate it from the new template.
+  # can recreate it from the new template in step 1.
   kubectl -n opencost-ai delete statefulset <statefulset-name> --cascade=orphan
-  helm upgrade opencost-ai ./deploy/helm/opencost-ai \
-    --namespace opencost-ai --reset-then-reuse-values
   ```
-
-Either way, `--reset-then-reuse-values` takes the new chart defaults
-and keeps your own overrides. If you had pinned the old model, PVC
-size or Ollama image explicitly (`gateway.config.defaultModel`,
-`ollama.persistence.size`, `ollama.image.tag`), update or drop those
-overrides too: Glimmer needs Ollama ≥ 0.40.25.
 
 ## Values reference
 

@@ -29,7 +29,10 @@ gateway release that ships them, referencing the prompt version tag.
   `--set ollama.persistence.size=20Gi` or a manual PVC expansion
   (chart README, "Upgrading"). The README's upgrade examples now use
   `--reset-then-reuse-values`: `--reuse-values` also carries over the
-  previous chart's defaults (old Ollama image, old PVC size).
+  previous chart's defaults (old Ollama image, old PVC size). The
+  README's upgrade path keeps the old model as the default until
+  Glimmer is on the volume, because the chart never pulls models and
+  the previous Ollama (0.30.8) cannot load Glimmer 1.5.
 - `scripts/air-gap/export-gguf.sh` now derives the staged Modelfile
   from `ollama show --modelfile` instead of the manifest's (usually
   absent) Modelfile layer, so `RENDERER`/`PARSER`, `PARAMETER` and
@@ -56,9 +59,10 @@ gateway release that ships them, referencing the prompt version tag.
   layer instead of synthesising a FROM-only one, which would drop
   RENDERER/PARSER and silently break Glimmer's tool calling.
   `OPENCOST_AI_ALLOW_BARE_MODELFILE=1` restores the old fallback. It
-  also refuses a caller-supplied workdir that already holds `*.gguf` /
-  `*.Modelfile` files (a leftover could be registered instead of the
-  pulled layers) and an artefact with more than one of either. New
+  also refuses a caller-supplied workdir that is not empty (a leftover
+  could be registered instead of the pulled layers), an artefact with
+  more than one `*.gguf` or `*.Modelfile`, and one with model files in
+  subdirectories. New
   offline test: `test/airgap/oras-pull-model-test.sh`, run in the
   `airgap-e2e` workflow.
 
