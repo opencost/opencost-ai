@@ -6,8 +6,8 @@
 #
 # Example:
 #   oras-pull-model.sh \
-#     registry.internal.example/ollama-model/granite4.2-8b:latest \
-#     granite4.2:8b
+#     registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
+#     muse-glimmer-1.5:30b
 #
 # Intended to run:
 #   - Inside the in-cluster model-bootstrap Job (see
@@ -15,7 +15,14 @@
 #   - On a helper pod with the Ollama PVC mounted at $HOME.
 #
 # The script is idempotent: if the tag is already registered with a
-# matching blob, `ollama create` is a no-op on the PVC.
+# matching blob, `ollama create` is a no-op on the PVC. A <workdir> you
+# pass must be empty or absent (exit 6); omit it to get a fresh
+# temporary directory that is removed afterwards.
+#
+# Environment:
+#   ORAS_PLAIN_HTTP=1                  pull over plain HTTP (test registries)
+#   OPENCOST_AI_ALLOW_BARE_MODELFILE=1 accept an artefact without a
+#                                      Modelfile layer (see below)
 #
 # Dependencies: oras, ollama.
 
@@ -60,6 +67,16 @@ if [[ "${ORAS_PLAIN_HTTP:-0}" == "1" ]]; then
 fi
 
 mkdir -p "${workdir}"
+# A caller-supplied workdir may be reused between runs. Everything in
+# it after the pull must come from this artefact: a leftover GGUF or
+# Modelfile could be registered instead of the pulled layers, and a
+# stale Modelfile would let a GGUF-only artefact past the Modelfile
+# check. Require it to be empty rather than guess what is stale.
+if [[ -n "$(find "${workdir}" -mindepth 1 -print -quit)" ]]; then
+  echo "workdir ${workdir} is not empty" >&2
+  echo "use an empty directory (or omit the workdir argument)" >&2
+  exit 6
+fi
 # `oras pull` deposits each layer at the filename recorded in the
 # manifest. The push side (scripts/air-gap/oras-push-model.sh)
 # enforces a `.gguf` / `.Modelfile` extension convention, so we can
@@ -69,6 +86,25 @@ mkdir -p "${workdir}"
 # pick the wrong file.
 oras pull "${oras_flags[@]}" --output "${workdir}" "${ref}"
 
+# Exactly one of each, at the top level: with two candidates, find's
+# order would decide which weights or which Modelfile get registered,
+# and ORAS recreates nested layer paths, so a model file in a
+# subdirectory means the artefact is not what oras-push-model.sh
+# produces. Count NUL-terminated names so a newline in a filename
+# cannot inflate the count.
+count_top() {
+  find "${workdir}" -maxdepth 1 -name "$1" -print0 | tr -cd '\0' | wc -c
+}
+gguf_count="$(count_top '*.gguf')"
+modelfile_count="$(count_top '*.Modelfile')"
+if [[ "${gguf_count}" -gt 1 || "${modelfile_count}" -gt 1 ]]; then
+  echo "${ref} carries ${gguf_count} *.gguf and ${modelfile_count} *.Modelfile layers; expected one of each" >&2
+  exit 7
+fi
+if [[ -n "$(find "${workdir}" -mindepth 2 \( -name '*.gguf' -o -name '*.Modelfile' \) -print -quit)" ]]; then
+  echo "${ref} carries *.gguf or *.Modelfile layers in subdirectories; expected top-level files only" >&2
+  exit 7
+fi
 gguf="$(find "${workdir}" -maxdepth 1 -name '*.gguf' -print -quit)"
 modelfile="$(find "${workdir}" -maxdepth 1 -name '*.Modelfile' -print -quit)"
 
@@ -80,7 +116,21 @@ if [[ -z "${gguf}" ]]; then
 fi
 
 if [[ -z "${modelfile}" ]]; then
-  # Synthesise a minimal Modelfile. `ollama create` requires one.
+  # Fail closed. A synthesised `FROM ./x.gguf` Modelfile carries no
+  # RENDERER/PARSER (current Ollama keeps those in the config blob,
+  # not in the GGUF), so a model family that needs them —
+  # muse-glimmer-1.5, the chart default — would register and load but
+  # return tool calls as raw text, which breaks the bridge with no
+  # error at install time. Artefacts from oras-push-model.sh always
+  # carry a Modelfile. Opt in to the bare-FROM fallback only for a
+  # model you know needs no built-in renderer.
+  if [[ "${OPENCOST_AI_ALLOW_BARE_MODELFILE:-0}" != "1" ]]; then
+    echo "${ref} has no *.Modelfile layer" >&2
+    echo "re-stage it with scripts/air-gap/export-gguf.sh and oras-push-model.sh" >&2
+    echo "(set OPENCOST_AI_ALLOW_BARE_MODELFILE=1 to synthesise FROM-only, without RENDERER/PARSER)" >&2
+    exit 5
+  fi
+  echo "warning: ${ref} has no *.Modelfile; synthesising FROM-only (no RENDERER/PARSER)" >&2
   modelfile="${workdir}/synth.Modelfile"
   cat > "${modelfile}" <<MODELFILE
 # Synthesised by oras-pull-model.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -97,5 +147,5 @@ fi
 
 echo "registered ${tag} from ${ref}"
 # awk equality on the first column — tags contain regex metachars
-# (e.g. granite4.2:...) so a grep -E pattern would be a hazard.
+# (e.g. muse-glimmer-1.5:...) so a grep -E pattern would be a hazard.
 ollama list | awk -v tag="${tag}" 'NR>1 && $1 == tag' || true

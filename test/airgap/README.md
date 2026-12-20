@@ -62,11 +62,11 @@ where the chart template drops the override.
   `deploy/helm/opencost-ai/ci/integration-values.yaml` in shape so a
   template-rendering regression surfaces in both jobs. Full-stack
   validation lives in a nightly job on a larger runner.
-- **It does not run a real 8B model.** A `granite4.2:8b`
-  container image + weights is ~5 GB. The harness does exercise the
-  ORAS push path with a synthetic multi-KB GGUF when `oras` is on
-  PATH — enough to catch a regression in the push/pull scripts
-  without paying the model-weight cost.
+- **It does not run a real model.** The default
+  `muse-glimmer-1.5:30b` weights alone are ~16 GB. The harness does
+  exercise the ORAS push path with a synthetic multi-KB GGUF when
+  `oras` is on PATH — enough to catch a regression in the push/pull
+  scripts without paying the model-weight cost.
 - **It does not test OpenCost MCP integration.** That is covered by
   `test/integration/` against the real bridge with the MCP layer
   stubbed.

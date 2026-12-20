@@ -204,53 +204,76 @@ Go, not Python, because:
 - Ollama has model-format standardization (GGUF), a cache, an Ollama Registry, and offline `ollama create` from GGUF files — all of which matter for air-gap.
 - Swappable later. The gateway only sees `ollama-mcp-bridge`; swapping to vLLM or llama.cpp server is a bridge-level concern.
 
-### 6.3 Model recommendation for v0.1 defaults
+### 6.3 Default model
 
 Tool use is the hard requirement; reasoning quality is secondary. The
-IBM Granite family is the chosen line: every published tag is Apache
-2.0 (so no per-weight licensing check is needed), and the instruct
-models support native tool calling and structured JSON output.
-Candidates and trade-offs, updated for the Granite 4.2 line (released
-2026-08-25; see §10 decision 6 for the migration from 4.1):
+default is Meta **Muse Glimmer 1.5** (`muse-glimmer-1.5:30b`), adopted
+2026-12-19 in place of the Granite 4.2 line (§10 decision 7). It is
+the only documented model.
 
-| Model | Size (Q4) | Tool use | Notes |
-|---|---|---|---|
-| `granite4.2:3b` *(CI smoke default)* | ~2.2 GB | Fair | Apache 2.0; dense decoder-only; smallest Granite — CI/plumbing only, below the production tool-use bar |
-| `granite4.2:8b` *(v0.1 default)* | ~5.3 GB | Good | Apache 2.0; dense decoder-only; 128K context; ~7 GB VRAM floor; agentic-RL tool-use training |
-| `granite4.2:30b` | ~18 GB | Best | Apache 2.0; dense decoder-only; 128K context; best reasoning; ~18 GB VRAM floor; agentic-RL tool-use training; documented upgrade path |
+| Model | Size (Q4) | Notes |
+|---|---|---|
+| `muse-glimmer-1.5:30b` *(default)* | ~16 GB | 30B dense; distilled for agentic and coding work; native tool calling; switchable reasoning effort; ~20 GB+ VRAM floor (estimate, pending a measured run); needs `ollama` ≥ 0.40.25; licence open (§10) |
+| `granite4.2:3b` *(CI smoke only)* | ~2.2 GB | Apache 2.0; kept solely as a plumbing smoke model for harnesses that cannot run 30B weights. Not a supported production model. |
 
-All three sizes are dense decoder-only models (not a mixture-of-
-experts architecture — an earlier draft of this table described the
-30B tag as hybrid MoE; that was inaccurate and has been corrected).
-Every Granite 4.2 tag ships a switchable **thinking mode** — full
-chain-of-thought, non-thinking, and a low-effort budget mode — plus,
-on the 8B and 30B tags, "agentic RL" training where the model
-practised tool use, code edits, and terminal/web-search actions
-inside sandboxed training environments. That training does not grant
-the model any capability at inference time beyond the tools the
-bridge actually exposes (§6.3.1 below), but it does mean the model is
-more inclined to *reason about* invoking tools it doesn't have — the
-system prompt's tool-scope language (`docs/prompts.md` §3.3, §3.5)
-carries added weight for this model family and should be re-verified
-against 4.2 behaviour before the prompt ships in v0.2.
+Why Glimmer, and what changed against Granite:
 
-Ship `granite4.2:8b` as the default, exposed via Helm values key
-`ollama.defaultModel` so operators with headroom can substitute
-`granite4.2:30b` without rebuilding. README states the VRAM/RAM floor
-for each option and lists the override command.
+- **No small size.** Glimmer ships one 30B size, so the default VRAM
+  floor rises from ~7 GB (Granite 8B) to roughly 20 GB+. A 24 GB card
+  is the practical floor. There is no documented low-memory fallback.
+- **Runtime floor.** Ollama serves Glimmer 1.5 through a built-in
+  renderer/parser pair (`RENDERER glimmer-1.5`, `PARSER glimmer`), not
+  a GGUF chat template. The renderer first appears in `v0.40.25`
+  (first tagged as `v0.40.25-rc0`, same commit); 0.40.24 serves
+  Glimmer 1.0 only. The chart pins 0.40.25 (§10 decision 7).
+- **Air-gap Modelfile is load-bearing.** Because RENDERER/PARSER live
+  in the model's config blob rather than in the GGUF, the air-gap
+  export derives its Modelfile from `ollama show --modelfile`
+  (`scripts/air-gap/export-gguf.sh`). A bare `FROM ./x.gguf` loads the
+  weights but returns tool calls as raw text.
+- **Tool-call format.** Glimmer emits calls in its own
+  `<atem:function_calls>` format, one call per message; parallel calls
+  arrive as consecutive messages in the same assistant turn. Ollama's
+  parser converts both into structured `tool_calls`, so the bridge and
+  gateway see the same shape as before. Not yet exercised end to end
+  against the bridge — validate before release.
+- **Reasoning effort defaults to the maximum.** For Glimmer 1.5,
+  Ollama treats an unset `think` as `xhigh`, the highest of its four
+  levels (`low`, `medium`, `high`, `xhigh`), and maps `think: false`
+  to `low`: reasoning cannot be switched off
+  (`model/renderers/glimmer.go` and `glimmer15.go`, v0.40.25). The gateway does not send
+  `think` today, so every request runs at maximum effort on a 30B
+  dense model; latency against the 120 s
+  `OPENCOST_AI_REQUEST_TIMEOUT` is unmeasured. A gateway-side effort
+  setting is a candidate v0.2 change.
+- **Evidence quality.** Glimmer 1.5 was released 2026-12-18; no
+  independent tool-calling benchmarks existed when it was adopted.
+  The decision rests on the project lead's judgement, not on measured
+  OpenCost MCP tool-selection quality — a bake-off against the
+  previous default is still owed.
+
+The model is exposed via Helm values key `gateway.config.defaultModel`
+(`OPENCOST_AI_DEFAULT_MODEL`). The chart README states the VRAM floor
+and lists the override command; other models remain possible via that
+override but are not tested by this project.
 
 #### 6.3.1 Thinking-mode traces and the audit boundary
 
-Granite's chain-of-thought output arrives on the wire as Ollama's
-`thinking` field, separate from `message.content`
-(`internal/bridge/stream.go`). The gateway already treats it as
-distinct from the answer: it is forwarded to the *same authenticated
+The default model's chain-of-thought output arrives on the wire as
+Ollama's `thinking` field, separate from `message.content`
+(`internal/bridge/stream.go`). For Glimmer 1.5 this split is done by
+Ollama's built-in `glimmer` parser, which returns reasoning and answer
+text through separate channels (`model/parsers/glimmer.go`) — the same
+contract Granite's template-based thinking used, so nothing changes on
+the gateway side. The gateway already treats it as distinct from the
+answer: it is forwarded to the *same authenticated
 caller* as a `thinking` SSE event, but it is never written to
 `audit.Event` (there is no `Thinking` field on that struct) and it is
 excluded from the buffered `Answer` string the audit log captures
-under `OPENCOST_AI_AUDIT_LOG_QUERY=true`. This is verified as of the
-4.2 migration and should stay true — do not add a `Thinking` field to
-`audit.Event` without the same opt-in gating query/answer already
+under `OPENCOST_AI_AUDIT_LOG_QUERY=true`. This was verified at the
+Granite 4.2 migration, holds by construction for Glimmer (the gateway
+code is unchanged), and should stay true — do not add a `Thinking`
+field to `audit.Event` without the same opt-in gating query/answer already
 have, since reasoning traces can restate raw tool output (cost data)
 even more freely than the final answer does.
 
@@ -294,7 +317,7 @@ Response (non-streaming):
 ```json
 {
   "request_id": "uuid",
-  "model": "granite4.2:8b",
+  "model": "muse-glimmer-1.5:30b",
   "query": "echoed",
   "answer": "markdown",
   "tool_calls": [
@@ -344,7 +367,7 @@ Constrains model behavior to:
 ```
 OPENCOST_AI_BRIDGE_URL         default: http://ollama-mcp-bridge:8000
 OPENCOST_AI_LISTEN_ADDR        default: :8080
-OPENCOST_AI_DEFAULT_MODEL      default: granite4.2:8b
+OPENCOST_AI_DEFAULT_MODEL      default: muse-glimmer-1.5:30b
 OPENCOST_AI_REQUEST_TIMEOUT    default: 120s
 OPENCOST_AI_MAX_REQUEST_BYTES  default: 8192
 OPENCOST_AI_AUDIT_LOG_QUERY    default: false
@@ -449,7 +472,8 @@ treats these as settled and implements against them.
 4. **Helm chart home: `opencost-ai` repo** (this repo). Separate release
    cadence from OpenCost core. Migration to `opencost-helm-chart` is
    deferred to v1.0 and out of scope.
-5. **Default model: `granite4.2:8b` with Helm override.** Values
+5. **Default model: `granite4.2:8b` with Helm override.**
+   *Superseded by decision 7 (2026-12-19); kept for history.* Values
    key `ollama.defaultModel` lets operators substitute
    `granite4.2:30b` (better reasoning, dense decoder-only, ~18 GB VRAM
    floor) or the smaller `granite4.2:3b` without rebuilding. README
@@ -458,7 +482,8 @@ treats these as settled and implements against them.
    documented upgrade path for operators with headroom. No
    bundled-weights licensing check is needed because every Granite tag
    is Apache 2.0.
-6. **Model bump: Granite 4.1 → 4.2 (2026-08-26).** IBM published
+6. **Model bump: Granite 4.1 → 4.2 (2026-08-26).**
+   *Superseded by decision 7 (2026-12-19); kept for history.* IBM published
    Granite 4.2 on 2026-08-25 — same Apache 2.0 licence, same 3B/8B/30B
    size lineup, so this is a routine version bump rather than a new
    open question under this section. What changed and was reviewed as
@@ -478,6 +503,73 @@ treats these as settled and implements against them.
      number was not re-derived from Granite 4.2's release notes and
      should be confirmed against a real pull before v0.1 ships with
      4.2 as the default.
+7. **Default model: Granite 4.2 → Muse Glimmer 1.5 (2026-12-19).**
+   Decided by the project lead: `muse-glimmer-1.5:30b` becomes the
+   default and only documented model; Granite is dropped except as
+   the `granite4.2:3b` CI smoke model. Rationale: Granite 4.2 trails
+   newer open models on tool calling in IBM's own published comparison
+   (`ibm-granite/granite-4.2-language-models` README: BFCL v4 52.4 for
+   the 8B vs 64.4 for Gemma 4 26B-A4B), and the project lead prefers
+   Glimmer. Trade-offs are recorded in §6.3. Specifics:
+   - **Runtime pin: `ollama/ollama:0.40.25`.** It is the first
+     release with the `glimmer-1.5` renderer (tagged from the same
+     commit as `v0.40.25-rc0`); 0.40.24 serves Glimmer 1.0 only. The
+     image is published for linux/amd64 and linux/arm64.
+   - **VRAM floor:** roughly 20 GB+ (estimate; ~16 GB Q4 weights plus
+     KV cache). Chart defaults raised: PVC 20Gi → 40Gi, Ollama memory
+     limit 8Gi → 24Gi. Neither number is measured yet.
+   - **Air-gap export:** `export-gguf.sh` now derives the Modelfile
+     from `ollama show --modelfile` so RENDERER/PARSER survive, and
+     locates the GGUF the same way (§6.3). The draft model is not
+     carried, so air-gapped installs lose speculative decoding;
+     carrying it as a second ORAS layer is a follow-up.
+   - **Verified against the Ollama registry (2026-12-19).**
+     `muse-glimmer-1.5:30b` (and `:latest`) is a manifest list with an
+     MLX/safetensors child and a llama.cpp/GGUF child. The GGUF child's
+     config sets `renderer: glimmer-1.5`, `parser: glimmer`,
+     `capabilities: [completion, vision, tools, thinking]` and
+     `requires: 0.40.25`. Layers: Q4
+     GGUF 15.7 GB, vision projector 1.7 GB, draft model 1.9 GB, four
+     licence layers, params (`temperature 1, top_k 64, top_p 0.95`).
+   - **OPEN — weights licence (blocks release).** The licence layers
+     shipped with the weights are the Apache License 2.0 text, a
+     publisher notice ("licensed under the Apache License 2.0"), and
+     the **Muse Glimmer Usage Policy** with its own notice. The Usage
+     Policy is an acceptable-use policy on top of Apache 2.0: users
+     "should not use, or allow others to use" the model for listed
+     purposes, including military/warfare and ITAR-controlled
+     applications, operation of critical infrastructure, and
+     "unauthorized or unlicensed practice of any profession including
+     ... financial"; it also states the model is "not intended for
+     individuals under the age of 18". That ends decision 5's "no
+     per-weight licensing check" posture. Before any release with this
+     default, a maintainer must decide — and record here — whether an
+     acceptable-use policy is acceptable for an OpenCost (CNCF) default
+     whose primary deployment target (air-gapped clusters) overlaps
+     with the restricted sectors. Per `CLAUDE.md`, this must not be
+     answered in code.
+   - **OPEN — bridge (blocks release).** The chart pins
+     `jonigl/ollama-mcp-bridge` `v0.2.0`, which cannot complete a
+     Glimmer 1.5 tool round (verified in both sources, 2026-12-19):
+     - It appends each tool result as `{"role": "tool", "name": ...}`.
+       Ollama's `api.Message` has `tool_name` / `tool_call_id`, not
+       `name`, so the name is dropped. The Glimmer 1.5 renderer then
+       rejects the follow-up request ("glimmer: tool message has no
+       name or call ID").
+     - Its streaming path stops at the first frame that carries
+       `tool_calls`, so a second parallel call, which arrives in a
+       later frame, is lost.
+
+     The bridge sends `tool_name` from `v0.7.0` and collects
+     per-frame tool calls from `v0.12.1`; `v0.12.2` is the latest
+     release. The bump is not a tag change alone. ghcr.io publishes
+     no `v0.2.0` image at all (its tags go from `v0.0.1.dev*`
+     straight to `v0.10.0`).
+     The chart also configures the bridge through `OLLAMA_HOST` and
+     `MCP_CONFIG_PATH` env vars, which no release reads: `v0.12.x`
+     takes `OLLAMA_URL` and `--config`. The bump also needs checking
+     against the chart's non-root, read-only-root securityContext.
+     It is tracked as its own change.
 
 ---
 

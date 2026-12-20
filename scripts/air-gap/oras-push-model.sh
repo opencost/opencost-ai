@@ -6,8 +6,8 @@
 #
 # Example:
 #   oras-push-model.sh \
-#     registry.internal.example/ollama-model/granite4.2-8b:latest \
-#     ./stage/granite4.2-8b.gguf
+#     registry.internal.example/ollama-model/muse-glimmer-1.5-30b:latest \
+#     ./stage/muse-glimmer-1.5-30b.gguf
 #
 # Artefact layout:
 #   manifest (application/vnd.oci.image.manifest.v1+json)

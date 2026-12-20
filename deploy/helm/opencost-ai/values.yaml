@@ -57,11 +57,12 @@ gateway:
 
   # Environment configuration maps 1:1 to docs/architecture.md §7.7.
   config:
-    # OPENCOST_AI_DEFAULT_MODEL. The README lists the VRAM floor for
-    # each supported value (granite4.2:8b is the documented default;
-    # granite4.2:30b is the supported upgrade for operators with
-    # headroom). All Granite tags are Apache 2.0.
-    defaultModel: "granite4.2:8b"
+    # OPENCOST_AI_DEFAULT_MODEL. Meta Muse Glimmer 1.5 (30B dense) is
+    # the only documented model; it needs ollama >= 0.40.25 (see
+    # ollama.image.tag) and a GPU with roughly 20 GB+ of VRAM — the
+    # README has the floor. Weights licence: see docs/architecture.md
+    # §10 (open question; blocks release).
+    defaultModel: "muse-glimmer-1.5:30b"
     # OPENCOST_AI_REQUEST_TIMEOUT — per-request deadline.
     requestTimeout: "120s"
     # OPENCOST_AI_MAX_REQUEST_BYTES — envelope ceiling.
@@ -265,7 +266,10 @@ ollama:
 
   image:
     repository: ollama/ollama
-    tag: "0.30.8"
+    # 0.40.25 is the first Ollama release with the glimmer-1.5
+    # renderer the default model needs (0.40.24 serves Glimmer 1.0
+    # only). docs/architecture.md §10 decision 7.
+    tag: "0.40.25"
     pullPolicy: IfNotPresent
     digest: ""
 
@@ -274,15 +278,25 @@ ollama:
     port: 11434
     annotations: {}
 
-  # PVC for the model cache. Models can be multiple GB; sizing here is
-  # for a single 8B-Q4 model plus overhead. Override for larger models
-  # or multi-model deployments.
+  # PVC for the model cache. Sized for muse-glimmer-1.5:30b: a
+  # connected `ollama pull` fetches ~19 GB (15.7 GB Q4 GGUF + 1.7 GB
+  # vision projector + 1.9 GB draft model); the air-gap artefact is the
+  # GGUF only. 40Gi leaves headroom for one re-pull. Override for
+  # multi-model deployments.
+  #
+  # Existing releases: this lands in the StatefulSet's
+  # volumeClaimTemplates, which Kubernetes treats as immutable, so a
+  # `helm upgrade` of a release created with the earlier 20Gi default
+  # fails until you either keep the old size
+  # (`--set ollama.persistence.size=20Gi`; Glimmer alone fits in ~18
+  # GiB, but not beside granite4.2:8b, so free space first) or grow
+  # the PVC yourself (chart README, "Upgrading").
   persistence:
     enabled: true
     # storageClassName "" uses the cluster default; air-gap clusters
     # typically have a specific SC name — set it explicitly.
     storageClassName: ""
-    size: 20Gi
+    size: 40Gi
     accessModes:
       - ReadWriteOnce
     # When false, the chart falls back to an emptyDir scratch volume.
@@ -312,13 +326,19 @@ ollama:
       drop:
         - ALL
 
+  # Sized for muse-glimmer-1.5:30b served from a GPU. Host memory still
+  # has to stage the ~16 GB of weights at load time; 24Gi is an
+  # estimate, not yet measured on a real pod. CPU-only inference of a
+  # 30B dense model is not a supported configuration. Add the GPU
+  # request (e.g. nvidia.com/gpu: 1) and a matching nodeSelector /
+  # tolerations for your cluster.
   resources:
     requests:
       cpu: 500m
-      memory: 2Gi
+      memory: 4Gi
     limits:
       cpu: "4"
-      memory: 8Gi
+      memory: 24Gi
 
   nodeSelector: {}
   tolerations: []

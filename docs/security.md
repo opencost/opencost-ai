@@ -390,6 +390,35 @@ not ambiguous.
 - Model weights ship as OCI artefacts via ORAS; the same
   `cosign verify` + registry policy the operator already uses
   for images applies.
+- `export-gguf.sh` takes the GGUF blob path from the first `FROM` of
+  `ollama show --modelfile` (Ollama >= 0.40 stores manifests under
+  `manifests-v2/` and as manifest lists, which the script no longer
+  parses). The path is only used if it names a regular file — not a
+  symlink, whose target the directory check would not see — with a
+  `sha256-<64 hex>` basename, a parent that resolves to the store's
+  `blobs/` directory, the `GGUF` magic, and no `split.count` header
+  key (a split model's other shards are invisible to `ollama show`).
+  The copy goes to a temp file, is checked against that digest, and
+  is renamed into place only if every check passes. So neither a
+  tampered `ollama show` nor a symlink planted in the store can make
+  the script stage an arbitrary file, and a failed run never leaves a
+  partial GGUF where `oras-push-model.sh` would pick it up.
+  `test/airgap/export-gguf-test.sh` covers the escape, outside-store,
+  symlink, bad-magic, split-shard, MLX-variant and checksum-mismatch
+  cases.
+- The staged Modelfile is derived from the staging host's
+  `ollama show --modelfile` (needed so Glimmer's RENDERER/PARSER
+  survive). `export-gguf.sh` rewrites the only file-reference
+  directives it carries — the first `FROM` becomes the staged GGUF's
+  basename; later `FROM` (projectors), `DRAFT` and `ADAPTER` lines are
+  dropped — so the artefact never references a staging-host path.
+  `CAPABILITY vision` is dropped with the projector, so the staged
+  model does not advertise input it cannot serve.
+  Multi-line values (TEMPLATE, LICENSE) pass through verbatim; the
+  parser tracks Ollama's quoting so text inside them is never treated
+  as a directive. The pull side still runs `ollama create` on the
+  Modelfile as shipped; artefact integrity rests on the registry
+  signature, as for the GGUF.
 - Helm chart tests render three value profiles and PodSecurity-
   label the integration namespace so restricted compliance is
   verified before release, not aspirational.
@@ -446,15 +475,22 @@ not ambiguous.
   bridge` has its own threat surface; findings there are
   coordinated with the upstream maintainer and tracked in
   `SECURITY.md` scope.
-- **Model licensing drift.** The default model
-  (`granite4.2:8b`, Apache-2.0) and the documented Granite
-  overrides are all permissively licensed today. An operator
-  overriding to a non-permissive model (`llama3.1` variants
-  under the Meta community license, for example) takes
-  responsibility for that license fit.
-- **Reasoning-trace exposure (Granite 4.2 thinking mode).** Every
-  Granite 4.2 tag can emit a chain-of-thought before its answer,
-  which the gateway forwards verbatim as a `thinking` SSE event
+- **Model licensing — open, blocks release.** The default model
+  (`muse-glimmer-1.5:30b`) ships under Apache 2.0 *plus* the Muse
+  Glimmer Usage Policy (an acceptable-use policy), not the plain
+  Apache 2.0 the previous Granite default carried. Whether that is
+  acceptable for the default is undecided; `docs/architecture.md` §10
+  decision 7 quotes the relevant clauses and tracks it. An operator
+  overriding to another model takes responsibility for that
+  licence fit.
+- **Newly released inference runtime.** Glimmer 1.5 needs Ollama
+  ≥ 0.40.25, so the chart pins a release tagged on 2026-12-18, the
+  day before this default was adopted. It has had little soak time.
+  Mitigation: digest-pin the mirrored image (§6).
+- **Reasoning-trace exposure (thinking mode).** The default model
+  emits a chain-of-thought before its answer — Glimmer 1.5 at its
+  maximum (`xhigh`) effort by default, because the gateway does not
+  set `think` (see architecture §6.3) — which the gateway forwards verbatim as a `thinking` SSE event
   (`internal/server/stream.go`). This is not logged to the audit
   trail (`audit.Event` has no `Thinking` field, unconditionally,
   regardless of `OPENCOST_AI_AUDIT_LOG_QUERY`) and it is only ever
@@ -465,16 +501,16 @@ not ambiguous.
   gateway's own audit controls. Operators building clients on top of
   streaming `/v1/ask` should treat `thinking` events with the same
   handling care as `token` events.
-- **Agentic-RL tool-use training (Granite 4.2, 8B/30B).** These tags
-  were trained with reinforcement learning on tool use, code editing,
-  and terminal/web-search actions inside sandboxed *training*
-  environments. That training does not add any capability at
+- **Agent-oriented training (Glimmer 1.5; previously Granite 4.2).**
+  The default model is distilled and tuned for agentic and coding
+  work — tool use, code editing, terminal-style actions. That
+  training does not add any capability at
   inference time — the model can only invoke tools the bridge
   actually registers from the OpenCost MCP server, and `internal/
   bridge` has no code path that executes a model-proposed action
   outside that tool-call protocol. The practical effect is a model
   more inclined to *narrate or attempt* tool-shaped behaviour (e.g.
-  proposing a shell command in prose) than 4.1 was; this is a prompt-
+  proposing a shell command in prose); this is a prompt-
   quality question for `docs/prompts.md`, not a new attack surface,
   since there is nothing in the gateway that would execute such a
   proposal.

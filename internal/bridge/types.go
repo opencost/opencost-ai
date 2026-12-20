@@ -9,8 +9,12 @@ import (
 // "tool"}, a content string, and optional tool-call metadata on
 // assistant messages.
 type Message struct {
-	Role      string     `json:"role"`
-	Content   string     `json:"content"`
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	// Thinking is where Ollama's /api/chat puts reasoning text that the
+	// model's parser split out of Content (api.Message.Thinking). It is
+	// never sent on requests the gateway builds (omitempty).
+	Thinking  string     `json:"thinking,omitempty"`
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 }
 

@@ -11,6 +11,69 @@ gateway release that ships them, referencing the prompt version tag.
 
 ### Changed
 
+- **Default model switched from `granite4.2:8b` to Meta Muse Glimmer
+  1.5 (`muse-glimmer-1.5:30b`, 30B dense).** Glimmer is now the only
+  documented model; `granite4.2:3b` remains only as a CI smoke model.
+  Operators need a GPU with roughly 20 GB+ of VRAM (estimate). See
+  `docs/architecture.md` §6.3 and §10 decision 7. **Release blockers
+  recorded there:** whether the weights licence — Apache 2.0 plus the
+  Muse Glimmer Usage Policy, an acceptable-use policy — is acceptable
+  for an OpenCost default is undecided, and the chart's bridge pin
+  (`v0.2.0`) cannot drive Glimmer 1.5's tool calls (see decision 7,
+  "Bridge").
+- Chart: `ollama.image.tag` 0.30.8 → **0.40.25** (first Ollama
+  release with the `glimmer-1.5` renderer); `ollama.persistence.size`
+  20Gi → 40Gi; Ollama memory request/limit 2Gi/8Gi → 4Gi/24Gi.
+  `persistence.size` is in the StatefulSet's immutable
+  `volumeClaimTemplates`: upgrading a release created with 20Gi needs
+  `--set ollama.persistence.size=20Gi` or a manual PVC expansion
+  (chart README, "Upgrading"). The README's upgrade examples now use
+  `--reset-then-reuse-values`: `--reuse-values` also carries over the
+  previous chart's defaults (old Ollama image, old PVC size). The
+  README's upgrade path keeps the old model as the default until
+  Glimmer is on the volume, because the chart never pulls models and
+  the previous Ollama (0.30.8) cannot load Glimmer 1.5.
+- `scripts/air-gap/export-gguf.sh` now derives the staged Modelfile
+  from `ollama show --modelfile` instead of the manifest's (usually
+  absent) Modelfile layer, so `RENDERER`/`PARSER`, `PARAMETER` and
+  `LICENSE` directives survive the air-gap round trip. Without this,
+  Glimmer loads in the cluster but returns tool calls as raw text.
+  The GGUF blob is now also located via `ollama show` instead of by
+  parsing Ollama's manifest store, which Ollama 0.40 moved to a
+  `manifests-v2/` layout and which stores `muse-glimmer-1.5` as a
+  manifest list — the old lookup could not find it at all. The blob
+  path is validated (sha256 basename, inside the store's `blobs/`)
+  and checksum-verified; symlinked, non-GGUF (bad magic) and
+  split-GGUF blobs are refused; `CAPABILITY vision` is dropped along
+  with the projector; outputs are staged to temp files and renamed
+  into place only after every check passes, so a failed or
+  interrupted run never leaves a truncated GGUF or replaces a good
+  one, and the old Modelfile is removed first so an interruption
+  between the two renames cannot pair new weights with an old
+  Modelfile; quoted multi-line values close only where Ollama's own
+  parser closes them (end of line), so a mid-line `"""` in a template
+  no longer drops the lines after it; `jq` is no longer required. New
+  offline test: `test/airgap/export-gguf-test.sh`, run in the
+  `airgap-e2e` workflow.
+- `oras-pull-model.sh` now refuses an artefact with no Modelfile
+  layer instead of synthesising a FROM-only one, which would drop
+  RENDERER/PARSER and silently break Glimmer's tool calling.
+  `OPENCOST_AI_ALLOW_BARE_MODELFILE=1` restores the old fallback. It
+  also refuses a caller-supplied workdir that is not empty (a leftover
+  could be registered instead of the pulled layers), an artefact with
+  more than one `*.gguf` or `*.Modelfile`, and one with model files in
+  subdirectories. New
+  offline test: `test/airgap/oras-pull-model-test.sh`, run in the
+  `airgap-e2e` workflow.
+
+### Fixed
+
+- Streaming `/v1/ask` never emitted `thinking` events for chat
+  models: the gateway read Ollama's top-level `thinking` field, which
+  only `/api/generate` uses. `/api/chat` nests reasoning text under
+  `message.thinking`; the gateway now reads that, with the top-level
+  field as a fallback.
+
 - Default model bumped from `granite4.1:8b` to `granite4.2:8b`
   (IBM Granite 4.2, released 2026-08-25). Same size lineup
   (3B/8B/30B) and Apache 2.0 licence as 4.1; all model references in

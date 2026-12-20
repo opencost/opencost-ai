@@ -228,9 +228,15 @@ func (h *handlers) askStream(
 		if chunk.Model != "" {
 			finalModel = chunk.Model
 		}
-		if chunk.Thinking != "" {
+		// /api/chat nests reasoning under message.thinking; the
+		// top-level field is the /api/generate shape, kept as a fallback.
+		thinking := chunk.Message.Thinking
+		if thinking == "" {
+			thinking = chunk.Thinking
+		}
+		if thinking != "" {
 			writeSSE(w, enc, flusher, sseEvent{
-				Type: eventThinking, Data: thinkingEvent{Text: chunk.Thinking},
+				Type: eventThinking, Data: thinkingEvent{Text: thinking},
 			})
 		}
 		for _, tc := range chunk.Message.ToolCalls {

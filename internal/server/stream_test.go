@@ -30,6 +30,27 @@ func newStreamingServer(
 	perMin int,
 ) (*httptest.Server, *bytes.Buffer, *metrics.Registry) {
 	t.Helper()
+	lines := make([]string, 0, len(chunks))
+	for _, c := range chunks {
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatalf("encode chunk: %v", err)
+		}
+		lines = append(lines, string(b))
+	}
+	return newStreamingServerLines(t, lines, perMin)
+}
+
+// newStreamingServerLines is newStreamingServer with the bridge's
+// NDJSON frames given verbatim. Use it when a test must pin Ollama's
+// wire format: chunks marshalled from the gateway's own types would
+// still round-trip if a JSON tag drifted from what Ollama sends.
+func newStreamingServerLines(
+	t *testing.T,
+	lines []string,
+	perMin int,
+) (*httptest.Server, *bytes.Buffer, *metrics.Registry) {
+	t.Helper()
 
 	bridgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/chat" {
@@ -38,10 +59,9 @@ func newStreamingServer(
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.WriteHeader(http.StatusOK)
-		enc := json.NewEncoder(w)
-		for _, c := range chunks {
-			if err := enc.Encode(c); err != nil {
-				t.Fatalf("encode chunk: %v", err)
+		for _, l := range lines {
+			if _, err := io.WriteString(w, l+"\n"); err != nil {
+				return
 			}
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
@@ -256,6 +276,72 @@ func TestAsk_Streaming_HappyPath(t *testing.T) {
 	}
 	if got := reg.ToolCalls().WithLabelValues("opencost.allocation").Value(); got != 1 {
 		t.Errorf("tool_calls = %v, want 1", got)
+	}
+}
+
+// TestAsk_Streaming_ThinkingShapes pins where reasoning text is read
+// from, using literal NDJSON in Ollama's wire format so the JSON keys
+// themselves are under test. Ollama's /api/chat (what the bridge
+// proxies) nests it under message.thinking (api.Message.Thinking);
+// the top-level key is the /api/generate shape and is only a fallback.
+// A regression here silently drops every thinking event for
+// chat-template reasoning models such as muse-glimmer.
+func TestAsk_Streaming_ThinkingShapes(t *testing.T) {
+	t.Parallel()
+	const done = `{"model":"m","created_at":"2026-12-20T00:00:00Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":1,"eval_count":1}`
+	cases := []struct {
+		name  string
+		frame string
+		want  string
+	}{
+		{
+			name:  "nested message.thinking (api/chat shape)",
+			frame: `{"model":"m","created_at":"2026-12-20T00:00:00Z","message":{"role":"assistant","content":"","thinking":"nested"},"done":false}`,
+			want:  "nested",
+		},
+		{
+			name:  "top-level thinking fallback (api/generate shape)",
+			frame: `{"model":"m","created_at":"2026-12-20T00:00:00Z","message":{"role":"assistant","content":""},"thinking":"top","done":false}`,
+			want:  "top",
+		},
+		{
+			name:  "nested wins over top-level",
+			frame: `{"model":"m","message":{"role":"assistant","content":"","thinking":"nested"},"thinking":"top","done":false}`,
+			want:  "nested",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gw, _, _ := newStreamingServerLines(t, []string{tc.frame, done}, 0)
+			req, err := http.NewRequest(http.MethodPost, gw.URL+"/v1/ask",
+				strings.NewReader(`{"query":"why?","stream":true}`))
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer secret")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+			defer resp.Body.Close()
+
+			var got []string
+			for _, f := range readSSEFrames(t, resp.Body) {
+				if f.Event != "thinking" {
+					continue
+				}
+				var ev thinkingEvent
+				if err := json.Unmarshal([]byte(f.Data), &ev); err != nil {
+					t.Fatalf("decode thinking: %v", err)
+				}
+				got = append(got, ev.Text)
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("thinking events = %q, want [%q]", got, tc.want)
+			}
+		})
 	}
 }
 
